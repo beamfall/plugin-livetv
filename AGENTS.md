@@ -1,0 +1,65 @@
+# AGENTS.md — Beamfall Live TV
+
+Live TV plugin for [Beamfall Core](https://github.com/beamfall/core). Live channels from M3U playlists, Xtream Codes accounts and XMLTV guides.
+
+> **This file is canonical.** `CLAUDE.md` is a symlink to it — edit `AGENTS.md`, never maintain a
+> second copy.
+
+> **Documentation:** keep public docs in `README.md`, `CONTRIBUTING.md`, `SECURITY.md` and this file.
+> When this repo is checked out inside the Beamfall multi-repo workspace, also follow that workspace's
+> `DOCUMENTATION-GOVERNANCE.md` before adding, moving, or archiving any doc.
+
+Use normal repo-local CLI and shell tools.
+
+## Layout
+
+- `bundle.go` — plugin bundle (minimal until the design ADR is ratified; see `README.md`).
+- `conformance_test.go` — `sdktest.RunBundleConformance` plus the store-suppression floor.
+- `tools/` — pinned tool module; `script/gate.sh`, `.github/workflows/`, `testing/` — gate and CI.
+
+## Build and test
+
+- `go test ./...` — unit tests plus the plugin SDK conformance runners (`sdktest`).
+- `script/gate.sh` — full local gate: gate contracts, per-package coverage, govulncheck (pinned `tools/` module), gofmt, vet, golangci-lint, race. Requires `golangci-lint` and `python3` on `PATH`.
+- `.github/workflows/conformance.yml` runs the same checks in CI against the pinned plugin SDK, plus
+  a race job. Keep the local gate and the workflow in step.
+- Per-package coverage floors live in `testing/coverage-floor.json`; raise them with new tests, do
+  not lower them to pass the gate.
+
+## Conventions
+
+- Plugins require a tagged SDK version in `go.mod`; never commit a `replace` for
+  `github.com/beamfall/plugin-sdk` (an uncommitted `go.work` is fine for local cross-repo work).
+- Format with `gofmt`; the lint rule set is `.golangci.yml`, shared verbatim across Beamfall plugin
+  repos — do not fork it per plugin.
+- Plugins are pure Go metadata providers built on `github.com/beamfall/plugin-sdk`; keep the
+  dependency set minimal and the public behavior covered by conformance vectors.
+- Keep `THIRD_PARTY_NOTICES.md` current when adding or updating a dependency.
+
+## Corvint context
+
+Before editing, read `corvint context "<task>"` or `corvint impact <path>...`; before choosing tests,
+run `corvint affected --base <origin/main sha>`. **Verify:** `script/gate.sh`.
+
+## Contributing and license
+
+- Licensed under the GNU AGPL v3 (`LICENSE`). Preserve license headers and third-party notices.
+- External contributions need an accepted Beamfall Contributor License Agreement first: see
+  `CONTRIBUTING.md` and `CLA.md`. Report vulnerabilities as described in `SECURITY.md`, not in
+  public issues.
+
+## Spec-driven changes (OpenSpec)
+
+New or changed behaviour needs an OpenSpec change in `openspec/changes/<id>/` committed before the
+code: `proposal.md` (naming its `CORE` ticket), the spec delta and `tasks.md`. A fix that restores an
+existing requirement or ADR cites it instead. Tickets stay the work queue; `tasks.md` is a
+checklist. Existing ADRs and `docs/` stay canonical; do not backfill specs. Run
+`openspec validate --all --strict` before review and `openspec archive <id>` after landing, before
+completing the ticket. Agent commands are generated per checkout with `openspec update`. The
+workflow is specified in beamfall/core, `openspec/changes/adopt-openspec/`.
+
+## App Store boundary
+
+The bundle must keep `StoreSensitivity: "acquisition-adjacent"`; `TestBundleIsStoreSuppressed`
+pins it. Store-distributed clients also carry a structural denylist of first-party sensitive
+plugin IDs, and this plugin's ID must be on it before core compiles the bundle in.

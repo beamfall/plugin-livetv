@@ -225,3 +225,29 @@ func TestScheduleCapsSlotsPerSource(t *testing.T) {
 		t.Fatalf("slots = %d, want %d per source", len(got), sdk.MaxSlotsPerLiveSource)
 	}
 }
+
+// A programme with no stop ends where the next programme begins, including
+// when that next programme starts after the window: its slot must not vanish
+// just because the window ends before the next programme.
+func TestScheduleInfersStopFromProgrammeAfterWindow(t *testing.T) {
+	guide := `<tv><channel id="news.example"><display-name>News</display-name></channel>` +
+		`<programme start="20261201110000 +0000" channel="news.example"><title>Last In Window</title></programme>` +
+		`<programme start="20261201140000 +0000" channel="news.example"><title>Later</title></programme>` +
+		`<programme start="20261201130000 +0000" channel="news.example"><title>Nearer</title></programme>` +
+		`</tv>`
+	f := fixtureFetcher(t)
+	f.docs[testGuideURL] = []byte(guide)
+	p := newTestProvider(t, Config{PlaylistURL: testPlaylistURL, GuideURL: testGuideURL, Groups: []string{"News"}}, f)
+	got, err := p.Schedule(context.Background(), testWindow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 { // the News channel and its backup share the guide id
+		t.Fatalf("slots = %+v, want the one in-window programme on each of two sources", got)
+	}
+	for _, s := range got {
+		if s.Title != "Last In Window" || !s.Start.Equal(at(11, 0)) || !s.End.Equal(at(13, 0)) {
+			t.Fatalf("slot = %+v, want Last In Window 11:00-13:00 (stop from the nearest later programme)", s)
+		}
+	}
+}

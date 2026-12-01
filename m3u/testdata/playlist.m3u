@@ -1,0 +1,17 @@
+#EXTM3U url-tvg="https://guide.example.test/epg.xml.gz,https://guide2.example.test/epg.xml" x-tvg-url="https://guide3.example.test/x.xml"
+#EXTINF:-1 tvg-id="news.example" tvg-name="Example News" tvg-logo="https://img.example.test/news.png" tvg-chno="7" group-title="News",Example News HD
+https://stream.example.test/live/news.m3u8
+
+#EXTINF:-1 tvg-id="sport.example" tvg-logo="https://img.example.test/sport.png" channel-number="12" group-title="Sports, Live",Example Sport
+#EXTVLCOPT:http-user-agent=ExamplePlayer/1.0
+#EXTVLCOPT:http-referrer=https://portal.example.test/
+https://stream.example.test/live/sport.ts?token=abc123
+#EXTGRP:Kids
+#EXTINF:-1 tvg-id="" tvg-name="Cartoon Example",
+http://viewer:hunter2@kids.example.test/live/cartoons.m3u8
+#EXTINF:-1 tvg-id=music.example tvg-num=40,Example Music
+#KODIPROP:inputstream=inputstream.adaptive
+rtmp://legacy.example.test/live/music
+#EXTINF:-1 group-title="News",Example News HD
+https://backup.example.test/news.m3u8
+https://bare.example.test/path/bare-channel.m3u8

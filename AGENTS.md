@@ -13,7 +13,9 @@ Use normal repo-local CLI and shell tools.
 
 ## Layout
 
-- `bundle.go` — plugin bundle (minimal until the design ADR is ratified; see `README.md`).
+- `bundle.go` — plugin bundle: identity, store boundary, `live-source` capability, certification scale.
+- `provider.go`, `config.go`, `rating.go` — the `sdk.LiveSourceProvider`: lineup, tune-time resolve, guide slots, redacted config.
+- `m3u/`, `xmltv/` — bounded playlist and streaming guide parsers, each with `testdata/` fixtures.
 - `conformance_test.go` — `sdktest.RunBundleConformance` plus the store-suppression floor.
 - `tools/` — pinned tool module; `script/gate.sh`, `.github/workflows/`, `testing/` — gate and CI.
 

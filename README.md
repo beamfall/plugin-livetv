@@ -4,17 +4,40 @@
 
 # Beamfall Live TV
 
-The Live TV plugin will add live channels to
+The Live TV plugin adds live channels to
 [Beamfall Core](https://github.com/beamfall/core) from sources you already
-have: M3U playlists, Xtream Codes accounts and XMLTV programme guides.
+have: M3U playlists and XMLTV programme guides.
 
-**Status: scaffold.** The bundle declares only its identity and its App Store
-boundary. Building the plugin out waits on two decisions tracked in Beamfall's
-ticket store:
+**Status: M3U and XMLTV.** The plugin supplies live channels and their guide to
+core through the plugin SDK's live source seam (ADR-0244). Xtream Codes
+accounts follow in CORE-3776. Core does not compile the plugin in yet: that
+waits on the store denylists in CORE-2693, along with the screens where an
+owner adds a playlist.
 
-- CORE-1704 — how live channels fit Beamfall's owned-catalog boundary, and the
-  core extension point a live source needs (guide data, tuning, recording).
-- CORE-2685 — this plugin: M3U, Xtream and XMLTV ingestion against that seam.
+## How it works
+
+`NewProvider(cfg, fetcher)` returns an `sdk.LiveSourceProvider` for one live
+Library. The fetcher is the host's bounded document fetch, so every request
+goes through core's egress and SSRF limits.
+
+- **Lineup.** The M3U playlist (`Config.PlaylistURL`, at most 32 MiB) becomes
+  one Live Source per entry with an http or https stream: its title, channel
+  number, logo and guide id. `Config.Groups` keeps only the named groups.
+  Each source's key and locator is a hash of the entry's guide id, guide name
+  or title, so core never stores a stream address or a credential.
+- **Tuning.** `Resolve` maps a locator back to its stream when someone tunes
+  in. Credentials in the stream address move into an `Authorization` header,
+  and per-entry user agent and referrer options become request headers.
+- **Guide.** The XMLTV guide (`Config.GuideURL`, or the address the playlist
+  advertises; plain or gzip, at most 128 MiB fetched and 1 GiB decoded) is
+  read as a stream. Programmes match sources by guide id, then by display
+  name. A missing stop time is taken from the next programme. Ratings are
+  normalized to the bundle's certification scale. A rating off the scale is
+  passed through as-is, so a Profile ceiling withholds the entry.
+
+Addresses and header values can carry credentials. `Config` redacts them in
+every format, JSON and log output, and errors from the provider never include
+them.
 
 ## App Store boundary
 

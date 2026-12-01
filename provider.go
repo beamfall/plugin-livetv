@@ -50,6 +50,14 @@ type Provider struct {
 
 var _ sdk.LiveSourceProvider = (*Provider)(nil)
 
+// Format writes the provider's Config as Config.String does, for every fmt
+// verb and flag. Go cannot call Config's own redacting methods through the
+// provider's unexported cfg field, so without this %v and %+v of a Provider
+// would print the playlist and guide addresses and header values.
+func (p *Provider) Format(f fmt.State, _ rune) {
+	_, _ = fmt.Fprintf(f, "livetv.Provider{Config: %s}", p.cfg.String())
+}
+
 // NewProvider returns a provider for cfg that fetches through f.
 func NewProvider(cfg Config, f Fetcher) (*Provider, error) {
 	if f == nil {

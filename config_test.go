@@ -109,6 +109,17 @@ func TestConfigRedactsEverywhere(t *testing.T) {
 	}
 }
 
+func TestProviderRedactsWhenFormatted(t *testing.T) {
+	p := newTestProvider(t, secretConfig(), fixtureFetcher(t))
+	for _, verb := range []string{"%v", "%+v", "%#v", "%s", "%q"} {
+		got := fmt.Sprintf(verb, p)
+		assertNoSecret(t, verb, got)
+		if !strings.Contains(got, redacted) {
+			t.Fatalf("%s = %s, want the redaction marker", verb, got)
+		}
+	}
+}
+
 func TestNewProviderValidates(t *testing.T) {
 	for name, cfg := range map[string]Config{
 		"no playlist":        {},

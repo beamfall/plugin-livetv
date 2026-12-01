@@ -16,7 +16,7 @@ func parseFixture(t *testing.T) ([]Channel, []Programme) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	var channels []Channel
 	var programmes []Programme
 	err = Parse(f, Handler{

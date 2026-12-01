@@ -1,15 +1,19 @@
-// Package livetv is the first-party Live TV plugin bundle: live channels from
-// M3U playlists, Xtream Codes accounts and XMLTV guides.
+// Package livetv is the first-party Live TV plugin: live channels from M3U
+// playlists with XMLTV programme guides, supplied to core through the
+// plugin-sdk live source seam (ADR-0244).
 //
-// The bundle is deliberately minimal until its design ADR is ratified: it
-// declares identity, labels and StoreSensitivity "acquisition-adjacent", so
-// App Store and Play builds suppress every Library, navigation entry and
-// Layout bound to it. It contributes one browse Layout (the SDK requires
-// exactly one) and no Entity Kinds, scrapers, importers or Integration Worker
-// yet.
+// Bundle declares the plugin and its "live-source" capability. NewProvider
+// builds the sdk.LiveSourceProvider for one live Library from a Config and the
+// host's egress-gated Fetcher. StoreSensitivity "acquisition-adjacent" keeps
+// App Store and Play builds from showing any Library, navigation entry or
+// Layout bound to it.
 package livetv
 
-import sdk "github.com/beamfall/plugin-sdk"
+import (
+	"slices"
+
+	sdk "github.com/beamfall/plugin-sdk"
+)
 
 // ID is this plugin's bundle ID.
 const ID sdk.ID = "livetv"
@@ -25,6 +29,16 @@ func Bundle() sdk.Bundle {
 		MediaLabel:       sdk.LocaleString{"en": "Channel", "fr": "Chaîne"},
 		MediaClasses:     []string{"video"},
 		StoreSensitivity: "acquisition-adjacent",
+		// Core keeps a lineup and guide for this plugin's Libraries and
+		// asks NewProvider's provider for them.
+		FeatureEligibility: []string{sdk.FeatureLiveSource},
+		// Guide entries carry a certification on the scale below, so a
+		// managed Profile's ceiling withholds entries above it.
+		MediaFields: []sdk.FieldSpec{
+			{Name: "certification", Type: "text",
+				Label: sdk.LocaleString{"en": "Certification", "fr": "Classification"}},
+		},
+		CertificationScale: slices.Clone(certificationScale),
 		Layouts: []sdk.LayoutSpec{{ID: "home", Role: "browse", Sections: []sdk.SectionSpec{{
 			ID:          "all",
 			Kind:        "grid",

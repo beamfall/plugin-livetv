@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<tv>
+  <channel id="news.example"><display-name>Example News</display-name></channel>
+  <channel id="other.id"><display-name>Kids</display-name><display-name>Kids Channel</display-name></channel>
+  <programme start="20261201090000 +0000" stop="20261201100000 +0000" channel="news.example">
+    <title>Morning Bulletin</title><sub-title>Headlines</sub-title><desc>The news.</desc>
+    <category>News</category><icon src="https://img.example.test/bulletin.png"/>
+    <rating system="VCHIP"><value>TVPG</value></rating>
+  </programme>
+  <programme start="20261201100000 +0000" channel="news.example">
+    <title>Midday</title>
+  </programme>
+  <programme start="20261201110000 +0000" stop="20261201120000 +0000" channel="news.example">
+    <title>Lunchtime</title><rating><value>Unrated-X</value></rating>
+  </programme>
+  <programme start="20261201050000 +0000" stop="20261201060000 +0000" channel="news.example">
+    <title>Too Early</title>
+  </programme>
+  <programme start="20261201093000 +0000" stop="20261201103000 +0000" channel="other.id">
+    <title>Cartoons</title><rating><value>TV-Y</value></rating>
+  </programme>
+  <programme start="20261201090000 +0000" stop="20261201100000 +0000" channel="sport.example">
+    <title>Match</title>
+  </programme>
+  <programme start="20261201090000 +0000" stop="20261201090000 +0000" channel="sport.example">
+    <title>Zero</title>
+  </programme>
+  <programme start="20261201100000 +0000" stop="20261201110000 +0000" channel="unknown.id">
+    <title>Nobody</title>
+  </programme>
+</tv>

@@ -1,0 +1,423 @@
+package livetv
+
+import (
+	"bytes"
+	"cmp"
+	"compress/gzip"
+	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"maps"
+	"net/url"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+
+	"github.com/beamfall/plugin-livetv/m3u"
+	"github.com/beamfall/plugin-livetv/xmltv"
+	sdk "github.com/beamfall/plugin-sdk"
+)
+
+// Fetch and decode bounds.
+const (
+	// MaxPlaylistBytes caps the playlist document.
+	MaxPlaylistBytes = 32 << 20
+	// MaxGuideBytes caps the guide document as fetched, plain or gzip.
+	MaxGuideBytes = 128 << 20
+	// MaxGuideDecodedBytes caps a gzip guide after decompression.
+	MaxGuideDecodedBytes = 1 << 30
+	// maxProgrammesPerChannel caps the programmes held per guide channel
+	// while a guide is read, before the window and slot caps apply.
+	maxProgrammesPerChannel = 4 * sdk.MaxSlotsPerLiveSource
+)
+
+// Provider is the sdk.LiveSourceProvider for one live Library: an M3U
+// playlist for the lineup and an XMLTV guide for the schedule. It is safe for
+// concurrent use.
+type Provider struct {
+	cfg   Config
+	fetch Fetcher
+
+	mu      sync.Mutex
+	current *lineup
+}
+
+var _ sdk.LiveSourceProvider = (*Provider)(nil)
+
+// NewProvider returns a provider for cfg that fetches through f.
+func NewProvider(cfg Config, f Fetcher) (*Provider, error) {
+	if f == nil {
+		return nil, fmt.Errorf("%w: a fetcher is required", ErrInvalidConfig)
+	}
+	if err := cfg.validate(); err != nil {
+		return nil, err
+	}
+	cfg.PlaylistHeaders = maps.Clone(cfg.PlaylistHeaders)
+	cfg.GuideHeaders = maps.Clone(cfg.GuideHeaders)
+	cfg.Groups = slices.Clone(cfg.Groups)
+	return &Provider{cfg: cfg, fetch: f}, nil
+}
+
+// stream is what Resolve needs for one Live Source. It never leaves the
+// provider except as an sdk.LiveOrigin.
+type stream struct {
+	url       *url.URL
+	userAgent string
+	referrer  string
+}
+
+// lineup is one parsed playlist.
+type lineup struct {
+	sources    []sdk.LiveSource
+	streams    map[string]stream   // by locator
+	byGuideID  map[string][]string // guide id -> source keys
+	byName     map[string][]string // folded name -> keys of sources with no guide id
+	guideHints []string
+}
+
+// Lineup fetches the playlist and returns its Live Sources.
+func (p *Provider) Lineup(ctx context.Context) ([]sdk.LiveSource, error) {
+	l, err := p.refresh(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return slices.Clone(l.sources), nil
+}
+
+func (p *Provider) refresh(ctx context.Context) (*lineup, error) {
+	data, err := fetch(ctx, p.fetch, "playlist", p.cfg.PlaylistURL, p.cfg.PlaylistHeaders, MaxPlaylistBytes)
+	if err != nil {
+		return nil, err
+	}
+	l := buildLineup(m3u.Parse(data), p.cfg)
+	p.mu.Lock()
+	p.current = l
+	p.mu.Unlock()
+	return l, nil
+}
+
+func (p *Provider) cached() *lineup {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.current
+}
+
+func buildLineup(pl m3u.Playlist, cfg Config) *lineup {
+	l := &lineup{
+		streams:    map[string]stream{},
+		byGuideID:  map[string][]string{},
+		byName:     map[string][]string{},
+		guideHints: pl.GuideURLs,
+	}
+	type kept struct {
+		entry    m3u.Entry
+		identity string
+	}
+	var entries []kept
+	numbered := false
+	for _, e := range pl.Entries {
+		if len(entries) == sdk.MaxLineupSources {
+			break
+		}
+		if len(cfg.Groups) > 0 && !slices.ContainsFunc(cfg.Groups, func(g string) bool { return strings.EqualFold(g, e.Group) }) {
+			continue
+		}
+		if streamURL(e.URL) == nil {
+			continue
+		}
+		identity := cmp.Or(e.GuideID, e.GuideName, e.Title)
+		if identity == "" {
+			continue
+		}
+		entries = append(entries, kept{e, identity})
+		numbered = numbered || e.Number != ""
+	}
+	seen := map[string]int{}
+	for i, k := range entries {
+		key := sourceKey(k.identity)
+		seen[key]++
+		if n := seen[key]; n > 1 {
+			key += "-" + strconv.Itoa(n)
+		}
+		number := k.entry.Number
+		if !numbered {
+			number = strconv.Itoa(i + 1)
+		}
+		src := sdk.LiveSource{
+			Key:        key,
+			Number:     number,
+			Title:      cmp.Or(k.entry.Title, k.entry.GuideName, k.entry.GuideID),
+			ArtworkRef: artworkRef(k.entry.Logo),
+			Locator:    key,
+			MaxTunes:   cfg.MaxTunes,
+		}
+		l.sources = append(l.sources, src)
+		l.streams[key] = stream{url: streamURL(k.entry.URL), userAgent: k.entry.UserAgent, referrer: k.entry.Referrer}
+		if k.entry.GuideID != "" {
+			l.byGuideID[k.entry.GuideID] = append(l.byGuideID[k.entry.GuideID], key)
+			continue
+		}
+		for _, name := range uniqueFolded(k.entry.GuideName, k.entry.Title) {
+			l.byName[name] = append(l.byName[name], key)
+		}
+	}
+	return l
+}
+
+// sourceKey derives a stable key from an entry's guide id, name or title. A
+// hash keeps it short and space-free whatever the playlist holds, and it
+// never includes the stream address.
+func sourceKey(identity string) string {
+	sum := sha256.Sum256([]byte(identity))
+	return "ch-" + hex.EncodeToString(sum[:10])
+}
+
+func uniqueFolded(names ...string) []string {
+	var out []string
+	for _, n := range names {
+		if f := strings.ToLower(strings.TrimSpace(n)); f != "" && !slices.Contains(out, f) {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+// streamURL parses an absolute http or https address with a host, or
+// returns nil. User information is allowed here; Resolve moves it into a
+// header.
+func streamURL(raw string) *url.URL {
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
+		return nil
+	}
+	return u
+}
+
+// artworkRef keeps a logo address the host can fetch: http or https, with a
+// host and no user information.
+func artworkRef(raw string) string {
+	if validDocumentURL(raw) {
+		return raw
+	}
+	return ""
+}
+
+// Resolve returns the origin for a locator from the current lineup,
+// refetching the playlist once when the locator is unknown.
+func (p *Provider) Resolve(ctx context.Context, locator string) (sdk.LiveOrigin, error) {
+	l := p.cached()
+	var s stream
+	ok := false
+	if l != nil {
+		s, ok = l.streams[locator]
+	}
+	if !ok {
+		fresh, err := p.refresh(ctx)
+		if err != nil {
+			return sdk.LiveOrigin{}, err
+		}
+		if s, ok = fresh.streams[locator]; !ok {
+			return sdk.LiveOrigin{}, fmt.Errorf("livetv: %w", sdk.ErrUnknownLocator)
+		}
+	}
+	origin, err := s.origin()
+	if err != nil {
+		return sdk.LiveOrigin{}, err
+	}
+	return origin, nil
+}
+
+// origin builds the LiveOrigin, moving any user information into a basic
+// Authorization header.
+func (s stream) origin() (sdk.LiveOrigin, error) {
+	u := *s.url
+	var headers []sdk.OriginHeader
+	if u.User != nil {
+		password, _ := u.User.Password()
+		credential := base64.StdEncoding.EncodeToString([]byte(u.User.Username() + ":" + password))
+		headers = append(headers, sdk.OriginHeader{Name: "Authorization", Value: "Basic " + credential})
+		u.User = nil
+	}
+	if s.userAgent != "" {
+		headers = append(headers, sdk.OriginHeader{Name: "User-Agent", Value: s.userAgent})
+	}
+	if s.referrer != "" {
+		headers = append(headers, sdk.OriginHeader{Name: "Referer", Value: s.referrer})
+	}
+	origin := sdk.LiveOrigin{URL: u.String(), Headers: headers}
+	if err := origin.Validate(); err != nil {
+		return sdk.LiveOrigin{}, fmt.Errorf("livetv: %w", err)
+	}
+	return origin, nil
+}
+
+// Schedule fetches the guide and returns Schedule Slots overlapping window
+// for the current lineup. With no guide configured or advertised it returns
+// no slots.
+func (p *Provider) Schedule(ctx context.Context, window sdk.ScheduleWindow) ([]sdk.ScheduleSlot, error) {
+	if err := window.Validate(); err != nil {
+		return nil, err
+	}
+	l := p.cached()
+	if l == nil {
+		var err error
+		if l, err = p.refresh(ctx); err != nil {
+			return nil, err
+		}
+	}
+	guideURL, headers := p.cfg.GuideURL, p.cfg.GuideHeaders
+	if guideURL == "" {
+		guideURL, headers = firstValid(l.guideHints), nil
+	}
+	if guideURL == "" {
+		return nil, nil
+	}
+	data, err := fetch(ctx, p.fetch, "guide", guideURL, headers, MaxGuideBytes)
+	if err != nil {
+		return nil, err
+	}
+	r, err := guideReader(data)
+	if err != nil {
+		return nil, err
+	}
+	g := guideCollector{ctx: ctx, lineup: l, window: window, nameKeys: map[string][]string{}, programmes: map[string][]xmltv.Programme{}}
+	if err := xmltv.Parse(r, xmltv.Handler{Channel: g.channel, Programme: g.programme}); err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
+		}
+		if errors.Is(err, errTooLarge) {
+			return nil, &fetchError{document: "guide", cause: err}
+		}
+		return nil, fmt.Errorf("livetv: reading the guide: %w", err)
+	}
+	return g.slots(), nil
+}
+
+func firstValid(urls []string) string {
+	for _, u := range urls {
+		if validDocumentURL(u) {
+			return u
+		}
+	}
+	return ""
+}
+
+// guideReader returns a reader over the guide, decompressing gzip within
+// MaxGuideDecodedBytes.
+func guideReader(data []byte) (io.Reader, error) {
+	if !bytes.HasPrefix(data, []byte{0x1f, 0x8b}) {
+		return bytes.NewReader(data), nil
+	}
+	zr, err := gzip.NewReader(bytes.NewReader(data))
+	if err != nil {
+		return nil, fmt.Errorf("livetv: reading the guide: %w", err)
+	}
+	return &cappedReader{r: zr, left: guideDecodedLimit}, nil
+}
+
+// guideDecodedLimit is MaxGuideDecodedBytes; tests lower it.
+var guideDecodedLimit int64 = MaxGuideDecodedBytes
+
+// cappedReader fails with errTooLarge once more than left bytes are read.
+type cappedReader struct {
+	r    io.Reader
+	left int64
+}
+
+func (c *cappedReader) Read(b []byte) (int, error) {
+	if c.left < 0 {
+		return 0, errTooLarge
+	}
+	if int64(len(b)) > c.left+1 {
+		b = b[:c.left+1]
+	}
+	n, err := c.r.Read(b)
+	c.left -= int64(n)
+	if c.left < 0 {
+		return n, errTooLarge
+	}
+	return n, err
+}
+
+// guideCollector gathers the programmes of guide channels that map to Live
+// Sources and might overlap the window.
+type guideCollector struct {
+	ctx        context.Context
+	lineup     *lineup
+	window     sdk.ScheduleWindow
+	nameKeys   map[string][]string // guide channel id -> keys matched by display name
+	programmes map[string][]xmltv.Programme
+}
+
+func (g *guideCollector) channel(c xmltv.Channel) error {
+	for _, name := range uniqueFolded(c.DisplayNames...) {
+		for _, key := range g.lineup.byName[name] {
+			if !slices.Contains(g.nameKeys[c.ID], key) {
+				g.nameKeys[c.ID] = append(g.nameKeys[c.ID], key)
+			}
+		}
+	}
+	return nil
+}
+
+func (g *guideCollector) keys(channelID string) []string {
+	return append(slices.Clone(g.lineup.byGuideID[channelID]), g.nameKeys[channelID]...)
+}
+
+func (g *guideCollector) programme(p xmltv.Programme) error {
+	// A large guide takes a while to read; stop as soon as the caller goes.
+	if err := g.ctx.Err(); err != nil {
+		return err
+	}
+	// A programme with no stop may still reach into the window; its stop is
+	// inferred from the next programme once the guide is read.
+	if !p.Start.Before(g.window.To) || !p.Stop.IsZero() && !p.Stop.After(g.window.From) {
+		return nil
+	}
+	if len(g.keys(p.Channel)) == 0 || len(g.programmes[p.Channel]) >= maxProgrammesPerChannel {
+		return nil
+	}
+	g.programmes[p.Channel] = append(g.programmes[p.Channel], p)
+	return nil
+}
+
+func (g *guideCollector) slots() []sdk.ScheduleSlot {
+	var out []sdk.ScheduleSlot
+	for channelID, programmes := range g.programmes {
+		slices.SortStableFunc(programmes, func(a, b xmltv.Programme) int { return a.Start.Compare(b.Start) })
+		var kept []xmltv.Programme
+		for i, p := range programmes {
+			if p.Stop.IsZero() && i+1 < len(programmes) {
+				p.Stop = programmes[i+1].Start
+			}
+			if !p.Stop.After(p.Start) || !p.Stop.After(g.window.From) || len(kept) == sdk.MaxSlotsPerLiveSource {
+				continue
+			}
+			kept = append(kept, p)
+		}
+		for _, key := range g.keys(channelID) {
+			for _, p := range kept {
+				out = append(out, sdk.ScheduleSlot{
+					SourceKey:  key,
+					Start:      p.Start,
+					End:        p.Stop,
+					Title:      p.Title,
+					Subtitle:   p.SubTitle,
+					Summary:    p.Desc,
+					Tags:       slices.Clone(p.Categories),
+					ArtworkRef: artworkRef(p.Icon),
+					Rating:     slotRating(p.Ratings),
+				})
+			}
+		}
+	}
+	slices.SortFunc(out, func(a, b sdk.ScheduleSlot) int {
+		return cmp.Or(strings.Compare(a.SourceKey, b.SourceKey), a.Start.Compare(b.Start), strings.Compare(a.Title, b.Title))
+	})
+	return out
+}

@@ -1,6 +1,8 @@
 {
   "schema_version": 1,
   "packages": {
-    "github.com/beamfall/plugin-livetv": 100.0
+    "github.com/beamfall/plugin-livetv": 100.0,
+    "github.com/beamfall/plugin-livetv/m3u": 100.0,
+    "github.com/beamfall/plugin-livetv/xmltv": 100.0
   }
 }

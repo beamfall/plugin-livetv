@@ -1,0 +1,227 @@
+package livetv
+
+import (
+	"bytes"
+	"compress/gzip"
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	sdk "github.com/beamfall/plugin-sdk"
+)
+
+var testWindow = sdk.ScheduleWindow{
+	From: time.Date(2026, 12, 1, 8, 0, 0, 0, time.UTC),
+	To:   time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC),
+}
+
+func gzipped(t *testing.T, data []byte) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := gzip.NewWriter(&buf)
+	if _, err := zw.Write(data); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func at(hour, minute int) time.Time { return time.Date(2026, 12, 1, hour, minute, 0, 0, time.UTC) }
+
+func TestScheduleFromGuide(t *testing.T) {
+	f := fixtureFetcher(t)
+	f.docs[testGuideURL] = gzipped(t, fixture(t, "guide.xml"))
+	cfg := secretConfig()
+	cfg.Groups = nil
+	p := newTestProvider(t, cfg, f)
+	got, err := p.Schedule(context.Background(), testWindow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	news, sport, kids := sourceKey("news.example"), sourceKey("sport.example"), sourceKey("Kids")
+	type row struct {
+		key, title, rating string
+		start, end         time.Time
+	}
+	want := map[row]bool{
+		{news, "Morning Bulletin", "TV-PG", at(9, 0), at(10, 0)}:        true,
+		{news, "Midday", "", at(10, 0), at(11, 0)}:                      true,
+		{news, "Lunchtime", "Unrated-X", at(11, 0), at(12, 0)}:          true,
+		{news + "-2", "Morning Bulletin", "TV-PG", at(9, 0), at(10, 0)}: true,
+		{news + "-2", "Midday", "", at(10, 0), at(11, 0)}:               true,
+		{news + "-2", "Lunchtime", "Unrated-X", at(11, 0), at(12, 0)}:   true,
+		{kids, "Cartoons", "TV-Y", at(9, 30), at(10, 30)}:               true,
+		{sport, "Match", "", at(9, 0), at(10, 0)}:                       true,
+	}
+	if len(got) != len(want) {
+		t.Fatalf("Schedule() returned %d slots, want %d: %+v", len(got), len(want), got)
+	}
+	for i, s := range got {
+		r := row{s.SourceKey, s.Title, s.Rating, s.Start, s.End}
+		if !want[r] {
+			t.Fatalf("unexpected slot %+v", s)
+		}
+		if i > 0 && got[i-1].SourceKey == s.SourceKey && got[i-1].Start.After(s.Start) {
+			t.Fatal("slots are not ordered by key then start")
+		}
+	}
+	first := got[slicesIndex(got, news, "Morning Bulletin")]
+	if first.Subtitle != "Headlines" || first.Summary != "The news." || fmt.Sprint(first.Tags) != "[News]" ||
+		first.ArtworkRef != "https://img.example.test/bulletin.png" {
+		t.Fatalf("slot detail = %+v", first)
+	}
+	guide := f.calls[len(f.calls)-1]
+	if guide.url != testGuideURL || guide.maxBytes != MaxGuideBytes || guide.headers["X-Api-Key"] != testSecret {
+		t.Fatalf("guide fetch = %+v", guide)
+	}
+}
+
+func slicesIndex(slots []sdk.ScheduleSlot, key, title string) int {
+	for i, s := range slots {
+		if s.SourceKey == key && s.Title == title {
+			return i
+		}
+	}
+	return -1
+}
+
+func TestScheduleUsesAdvertisedGuideWithoutHeaders(t *testing.T) {
+	const hint = "https://guide.example.test/hint.xml"
+	f := fixtureFetcher(t)
+	f.docs[hint] = fixture(t, "guide.xml")
+	cfg := secretConfig()
+	cfg.GuideURL = ""
+	p := newTestProvider(t, cfg, f)
+	if _, err := p.Lineup(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	got, err := p.Schedule(context.Background(), testWindow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 6 {
+		t.Fatalf("slots = %d, want the six News slots", len(got))
+	}
+	if guide := f.calls[len(f.calls)-1]; guide.url != hint || guide.headers != nil {
+		t.Fatalf("guide fetch = %+v, want the hint without headers", guide)
+	}
+	if len(f.calls) != 2 {
+		t.Fatalf("fetches = %d, want the cached lineup reused", len(f.calls))
+	}
+}
+
+func TestScheduleWithoutGuide(t *testing.T) {
+	playlist := "#EXTM3U url-tvg=\"ftp://guide.example.test/x.xml\"\n#EXTINF:-1,One\nhttp://s.example.test/1\n"
+	p := newTestProvider(t, Config{PlaylistURL: testPlaylistURL}, &fakeFetcher{docs: map[string][]byte{testPlaylistURL: []byte(playlist)}})
+	got, err := p.Schedule(context.Background(), testWindow)
+	if err != nil || got != nil {
+		t.Fatalf("Schedule() = %v, %v; want no slots", got, err)
+	}
+}
+
+func TestScheduleErrors(t *testing.T) {
+	ctx := context.Background()
+	p := newTestProvider(t, secretConfig(), fixtureFetcher(t))
+	if _, err := p.Schedule(ctx, sdk.ScheduleWindow{From: testWindow.To, To: testWindow.From}); err == nil {
+		t.Fatal("inverted window accepted")
+	}
+
+	failing := fixtureFetcher(t)
+	failing.err = errors.New("refused")
+	if _, err := newTestProvider(t, secretConfig(), failing).Schedule(ctx, testWindow); err == nil {
+		t.Fatal("playlist failure not reported")
+	}
+
+	for name, guide := range map[string][]byte{
+		"missing":  nil,
+		"bad gzip": {0x1f, 0x8b, 0, 0},
+		"bad xml":  []byte("<tv><programme"),
+	} {
+		f := fixtureFetcher(t)
+		if guide != nil {
+			f.docs[testGuideURL] = guide
+		}
+		_, err := newTestProvider(t, secretConfig(), f).Schedule(ctx, testWindow)
+		if err == nil || !strings.Contains(err.Error(), "guide") {
+			t.Fatalf("%s: err = %v, want a guide error", name, err)
+		}
+		assertNoSecret(t, name, err.Error())
+	}
+}
+
+func TestScheduleDecodedGuideCap(t *testing.T) {
+	old := guideDecodedLimit
+	guideDecodedLimit = 64
+	t.Cleanup(func() { guideDecodedLimit = old })
+	f := fixtureFetcher(t)
+	f.docs[testGuideURL] = gzipped(t, fixture(t, "guide.xml"))
+	_, err := newTestProvider(t, secretConfig(), f).Schedule(context.Background(), testWindow)
+	if !errors.Is(err, errTooLarge) {
+		t.Fatalf("err = %v, want errTooLarge", err)
+	}
+	r := &cappedReader{r: strings.NewReader("abc"), left: -1}
+	if _, err := r.Read(make([]byte, 4)); !errors.Is(err, errTooLarge) {
+		t.Fatalf("exhausted reader err = %v", err)
+	}
+}
+
+// lateCancel reports cancellation once Err has been asked more than n
+// times, so a test can end the context after the fetch, mid-parse.
+type lateCancel struct {
+	context.Context
+	n int
+}
+
+func (c *lateCancel) Err() error {
+	if c.n--; c.n < 0 {
+		return context.Canceled
+	}
+	return nil
+}
+
+func TestScheduleStopsWhenCancelledMidParse(t *testing.T) {
+	f := fixtureFetcher(t)
+	f.docs[testGuideURL] = fixture(t, "guide.xml")
+	p := newTestProvider(t, secretConfig(), f)
+	if _, err := p.Lineup(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	// Two Err calls cover the fetch; the first programme sees the cancel.
+	_, err := p.Schedule(&lateCancel{Context: context.Background(), n: 2}, testWindow)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", err)
+	}
+}
+
+func TestScheduleCapsSlotsPerSource(t *testing.T) {
+	var b strings.Builder
+	b.WriteString(`<tv><channel id="news.example"><display-name>News</display-name></channel>`)
+	start := testWindow.From
+	for range maxProgrammesPerChannel + 10 {
+		fmt.Fprintf(&b, `<programme start="%s" channel="news.example"><title>P</title></programme>`, start.Format("20060102150405 -0700"))
+		start = start.Add(time.Minute)
+	}
+	b.WriteString(`</tv>`)
+	f := fixtureFetcher(t)
+	f.docs[testGuideURL] = []byte(b.String())
+	window := sdk.ScheduleWindow{From: testWindow.From, To: testWindow.From.Add(7 * 24 * time.Hour)}
+	got, err := newTestProvider(t, Config{PlaylistURL: testPlaylistURL, GuideURL: testGuideURL, Groups: []string{"Sport"}}, f).Schedule(context.Background(), window)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 0 {
+		t.Fatalf("slots for a filtered-out channel = %d", len(got))
+	}
+	got, err = newTestProvider(t, Config{PlaylistURL: testPlaylistURL, GuideURL: testGuideURL, Groups: []string{"News"}}, f).Schedule(context.Background(), window)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2*sdk.MaxSlotsPerLiveSource {
+		t.Fatalf("slots = %d, want %d per source", len(got), sdk.MaxSlotsPerLiveSource)
+	}
+}

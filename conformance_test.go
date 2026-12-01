@@ -2,6 +2,7 @@
 package livetv_test
 
 import (
+	"slices"
 	"testing"
 
 	livetv "github.com/beamfall/plugin-livetv"
@@ -29,5 +30,17 @@ func TestBundleIsStoreSuppressed(t *testing.T) {
 	}
 	if b.StoreSensitivity != "acquisition-adjacent" {
 		t.Fatalf("Bundle().StoreSensitivity = %q, want acquisition-adjacent", b.StoreSensitivity)
+	}
+}
+
+// TestBundleDeclaresLiveSource keeps the capability core keys the live
+// source seam on, and the certification scale a Profile ceiling reads.
+func TestBundleDeclaresLiveSource(t *testing.T) {
+	b := livetv.Bundle()
+	if !slices.Contains(b.FeatureEligibility, sdk.FeatureLiveSource) {
+		t.Fatalf("FeatureEligibility = %v, want %q", b.FeatureEligibility, sdk.FeatureLiveSource)
+	}
+	if !slices.Contains(b.CertificationScale, "TV-MA") || !slices.Contains(b.CertificationScale, "PG-13") {
+		t.Fatalf("CertificationScale = %v, want TV and film ratings", b.CertificationScale)
 	}
 }

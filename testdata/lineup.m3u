@@ -1,0 +1,15 @@
+#EXTM3U url-tvg="https://guide.example.test/hint.xml"
+#EXTINF:-1 tvg-id="news.example" tvg-chno="101" tvg-logo="https://img.example.test/news.png" group-title="News",Example News
+https://viewer:s3cret@streams.example.test/news.m3u8
+#EXTINF:-1 tvg-id="sport.example" tvg-chno="102" tvg-logo="file:///etc/passwd" group-title="Sport",Example Sport
+#EXTVLCOPT:http-user-agent=BeamfallTest/1.0
+#EXTVLCOPT:http-referrer=https://portal.example.test/
+https://streams.example.test/sport.m3u8
+#EXTINF:-1 tvg-name="Kids" group-title="Kids",Kids Channel
+https://streams.example.test/kids.m3u8
+#EXTINF:-1 tvg-id="ftp.example" group-title="News",FTP Channel
+ftp://streams.example.test/ftp.ts
+#EXTINF:-1 tvg-id="news.example" group-title="News",Example News Backup
+https://streams.example.test/news-backup.m3u8
+#EXTINF:-1 group-title="News",
+https://streams.example.test

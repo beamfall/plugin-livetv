@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE tv SYSTEM "xmltv.dtd">
+<tv generator-info-name="fixture">
+  <channel id="news.example">
+    <display-name lang="en">Example News</display-name>
+    <display-name>7 NEWS</display-name>
+    <icon src="https://img.example.test/news-guide.png"/>
+  </channel>
+  <channel id="cartoon.guide">
+    <display-name>Cartoon Example</display-name>
+  </channel>
+  <channel id="">
+    <display-name>No Id</display-name>
+  </channel>
+  <programme start="20261130170000 +0000" stop="20261130180000 +0000" channel="news.example">
+    <title lang="fr"></title>
+    <title lang="en">Evening Headlines</title>
+    <sub-title>Monday</sub-title>
+    <desc lang="en">The day&apos;s news &amp; weather.</desc>
+    <category>News</category>
+    <category>Weather</category>
+    <icon src="https://img.example.test/headlines.jpg"/>
+    <rating system="VCHIP"><value>TV-PG</value></rating>
+  </programme>
+  <programme start="20261130190000 +0100" channel="news.example">
+    <title>Late Report</title>
+  </programme>
+  <programme start="202611301900" stop="202611302000" channel="cartoon.guide">
+    <title>Morning Cartoons</title>
+    <rating system="MPAA"><value>G</value></rating>
+  </programme>
+  <programme start="not a time" stop="20261130200000" channel="news.example">
+    <title>Broken</title>
+  </programme>
+  <programme start="20261130200000" stop="garbage" channel="">
+    <title>No Channel</title>
+  </programme>
+  <unknown><nested>ignored</nested></unknown>
+</tv>

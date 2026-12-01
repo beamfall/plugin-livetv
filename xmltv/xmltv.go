@@ -1,0 +1,274 @@
+// Package xmltv reads XMLTV programme guides as a stream: each <channel> and
+// <programme> element is decoded on its own and handed to a callback, so a
+// guide of any length is read in bounded memory.
+package xmltv
+
+import (
+	"bufio"
+	"encoding/xml"
+	"errors"
+	"fmt"
+	"io"
+	"strings"
+	"time"
+	"unicode/utf8"
+)
+
+// maxFieldBytes caps any one text value kept from the guide.
+const maxFieldBytes = 4096
+
+// maxListItems caps display names, categories and ratings kept per element.
+const maxListItems = 16
+
+// Channel is one <channel> element.
+type Channel struct {
+	// ID is the channel id programmes refer to.
+	ID string
+	// DisplayNames are the channel's display names in document order.
+	DisplayNames []string
+	// Icon is the first icon address.
+	Icon string
+}
+
+// Programme is one <programme> element.
+type Programme struct {
+	// Channel is the id of the channel the programme airs on.
+	Channel string
+	// Start is when it begins. Stop is when it ends, or the zero time when
+	// the guide omits it.
+	Start time.Time
+	Stop  time.Time
+	// Title, SubTitle and Desc are the first non-empty value of each
+	// element, whatever its language.
+	Title    string
+	SubTitle string
+	Desc     string
+	// Categories are the category values in document order.
+	Categories []string
+	// Icon is the first icon address.
+	Icon string
+	// Ratings are the rating values with their rating system.
+	Ratings []Rating
+}
+
+// Rating is one <rating> element.
+type Rating struct {
+	System string
+	Value  string
+}
+
+// Handler receives decoded elements. A nil callback skips that element kind.
+// A callback error stops Parse and is returned as is.
+type Handler struct {
+	Channel   func(Channel) error
+	Programme func(Programme) error
+}
+
+// Parse decodes an XMLTV document from r. Elements other than <channel> and
+// <programme> are skipped. A programme whose start time does not parse is
+// skipped, not fatal; a stop time that does not parse is left zero. Malformed
+// XML is an error. Documents declared as ISO-8859-1 or US-ASCII are accepted
+// as well as UTF-8.
+func Parse(r io.Reader, h Handler) error {
+	d := xml.NewDecoder(bufio.NewReader(r))
+	d.CharsetReader = charsetReader
+	for {
+		tok, err := d.Token()
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("xmltv: %w", err)
+		}
+		start, ok := tok.(xml.StartElement)
+		if !ok {
+			continue
+		}
+		switch start.Name.Local {
+		case "channel":
+			if err := decodeChannel(d, start, h.Channel); err != nil {
+				return err
+			}
+		case "programme":
+			if err := decodeProgramme(d, start, h.Programme); err != nil {
+				return err
+			}
+		}
+	}
+}
+
+type text struct {
+	Value string `xml:",chardata"`
+}
+
+type icon struct {
+	Src string `xml:"src,attr"`
+}
+
+type rawChannel struct {
+	ID           string `xml:"id,attr"`
+	DisplayNames []text `xml:"display-name"`
+	Icons        []icon `xml:"icon"`
+}
+
+type rawRating struct {
+	System string `xml:"system,attr"`
+	Value  string `xml:"value"`
+}
+
+type rawProgramme struct {
+	Start      string      `xml:"start,attr"`
+	Stop       string      `xml:"stop,attr"`
+	Channel    string      `xml:"channel,attr"`
+	Titles     []text      `xml:"title"`
+	SubTitles  []text      `xml:"sub-title"`
+	Descs      []text      `xml:"desc"`
+	Categories []text      `xml:"category"`
+	Icons      []icon      `xml:"icon"`
+	Ratings    []rawRating `xml:"rating"`
+}
+
+func decodeChannel(d *xml.Decoder, start xml.StartElement, fn func(Channel) error) error {
+	if fn == nil {
+		return skip(d)
+	}
+	var raw rawChannel
+	if err := d.DecodeElement(&raw, &start); err != nil {
+		return fmt.Errorf("xmltv: channel: %w", err)
+	}
+	c := Channel{ID: clip(raw.ID), DisplayNames: texts(raw.DisplayNames), Icon: firstIcon(raw.Icons)}
+	if c.ID == "" {
+		return nil
+	}
+	return fn(c)
+}
+
+func decodeProgramme(d *xml.Decoder, start xml.StartElement, fn func(Programme) error) error {
+	if fn == nil {
+		return skip(d)
+	}
+	var raw rawProgramme
+	if err := d.DecodeElement(&raw, &start); err != nil {
+		return fmt.Errorf("xmltv: programme: %w", err)
+	}
+	begin, ok := ParseTime(raw.Start)
+	if !ok || strings.TrimSpace(raw.Channel) == "" {
+		return nil
+	}
+	stop, _ := ParseTime(raw.Stop)
+	p := Programme{
+		Channel:    clip(raw.Channel),
+		Start:      begin,
+		Stop:       stop,
+		Title:      first(raw.Titles),
+		SubTitle:   first(raw.SubTitles),
+		Desc:       first(raw.Descs),
+		Categories: texts(raw.Categories),
+		Icon:       firstIcon(raw.Icons),
+	}
+	for _, r := range raw.Ratings {
+		if v := clip(r.Value); v != "" && len(p.Ratings) < maxListItems {
+			p.Ratings = append(p.Ratings, Rating{System: clip(r.System), Value: v})
+		}
+	}
+	return fn(p)
+}
+
+func skip(d *xml.Decoder) error {
+	if err := d.Skip(); err != nil {
+		return fmt.Errorf("xmltv: %w", err)
+	}
+	return nil
+}
+
+// timeLayouts are the XMLTV date forms, tried after removing spaces: full
+// seconds or minutes, with or without a numeric zone. No zone means UTC.
+var timeLayouts = []string{
+	"20060102150405-0700",
+	"20060102150405",
+	"200601021504-0700",
+	"200601021504",
+}
+
+// ParseTime parses an XMLTV timestamp such as "20261130180000 +0100".
+func ParseTime(s string) (time.Time, bool) {
+	s = strings.ReplaceAll(strings.TrimSpace(s), " ", "")
+	for _, layout := range timeLayouts {
+		if t, err := time.Parse(layout, s); err == nil {
+			return t.UTC(), true
+		}
+	}
+	return time.Time{}, false
+}
+
+func first(values []text) string {
+	for _, v := range values {
+		if s := clip(v.Value); s != "" {
+			return s
+		}
+	}
+	return ""
+}
+
+func texts(values []text) []string {
+	var out []string
+	for _, v := range values {
+		if s := clip(v.Value); s != "" && len(out) < maxListItems {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+func firstIcon(icons []icon) string {
+	for _, i := range icons {
+		if s := clip(i.Src); s != "" {
+			return s
+		}
+	}
+	return ""
+}
+
+// clip trims a value and bounds it to maxFieldBytes without splitting a rune.
+func clip(s string) string {
+	s = strings.TrimSpace(s)
+	if len(s) <= maxFieldBytes {
+		return s
+	}
+	cut := maxFieldBytes
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut]
+}
+
+// charsetReader accepts the single-byte encodings guides commonly declare.
+func charsetReader(charset string, input io.Reader) (io.Reader, error) {
+	switch strings.ToLower(strings.TrimSpace(charset)) {
+	case "iso-8859-1", "iso8859-1", "latin1", "latin-1", "us-ascii", "ascii":
+		return &latin1Reader{r: bufio.NewReader(input)}, nil
+	}
+	return nil, fmt.Errorf("unsupported encoding %q", charset)
+}
+
+// latin1Reader decodes ISO-8859-1, a superset of US-ASCII, to UTF-8.
+type latin1Reader struct {
+	r   *bufio.Reader
+	buf []byte
+}
+
+func (l *latin1Reader) Read(p []byte) (int, error) {
+	for len(l.buf) < len(p) {
+		b, err := l.r.ReadByte()
+		if err != nil {
+			if len(l.buf) > 0 {
+				break
+			}
+			return 0, err
+		}
+		l.buf = utf8.AppendRune(l.buf, rune(b))
+	}
+	n := copy(p, l.buf)
+	l.buf = l.buf[n:]
+	return n, nil
+}

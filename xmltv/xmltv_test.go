@@ -106,7 +106,10 @@ func TestParseLatin1(t *testing.T) {
 
 func TestParseTime(t *testing.T) {
 	want := time.Date(2026, 11, 30, 17, 30, 0, 0, time.UTC)
-	for _, s := range []string{"20261130183000 +0100", "20261130173000", "202611301730", "202611301830 +0100", " 20261130173000+0000 "} {
+	for _, s := range []string{
+		"20261130183000 +0100", "20261130173000", "202611301730",
+		"202611301830 +0100", "20261130173000.0", " 20261130173000+0000 ",
+	} {
 		got, ok := ParseTime(s)
 		if !ok || !got.Equal(want) || got.Location() != time.UTC {
 			t.Errorf("ParseTime(%q) = %v %v", s, got, ok)
@@ -114,6 +117,27 @@ func TestParseTime(t *testing.T) {
 	}
 	if _, ok := ParseTime("2026-11-30"); ok {
 		t.Error("ParseTime accepted an ISO date")
+	}
+}
+
+func BenchmarkParseTime(b *testing.B) {
+	for _, tc := range []struct {
+		name string
+		raw  string
+	}{
+		{"UTCSeconds", "20261130173000"},
+		{"UTCMinutes", "202611301730"},
+		{"OffsetSeconds", "20261130183000 +0100"},
+		{"OffsetMinutes", "202611301830 +0100"},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				if _, ok := ParseTime(tc.raw); !ok {
+					b.Fatal("timestamp did not parse")
+				}
+			}
+		})
 	}
 }
 

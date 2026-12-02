@@ -181,19 +181,38 @@ func skip(d *xml.Decoder) error {
 	return nil
 }
 
-// timeLayouts are the XMLTV date forms, tried after removing spaces: full
-// seconds or minutes, with or without a numeric zone. No zone means UTC.
-var timeLayouts = []string{
-	"20060102150405-0700",
-	"20060102150405",
-	"200601021504-0700",
-	"200601021504",
-}
+const (
+	secondsWithZone = "20060102150405-0700"
+	secondsInUTC    = "20060102150405"
+	minutesWithZone = "200601021504-0700"
+	minutesInUTC    = "200601021504"
+)
+
+var timeLayouts = []string{secondsWithZone, secondsInUTC, minutesWithZone, minutesInUTC}
 
 // ParseTime parses an XMLTV timestamp such as "20261130180000 +0100".
 func ParseTime(s string) (time.Time, bool) {
 	s = strings.ReplaceAll(strings.TrimSpace(s), " ", "")
+	// Choose the expected layout for ordinary guide times so valid timestamps
+	// do not allocate parse errors for the other layouts.
+	preferred := secondsWithZone
+	switch len(s) {
+	case len(secondsInUTC):
+		preferred = secondsInUTC
+	case len(minutesWithZone):
+		preferred = minutesWithZone
+	case len(minutesInUTC):
+		preferred = minutesInUTC
+	}
+	if t, err := time.Parse(preferred, s); err == nil {
+		return t.UTC(), true
+	}
+	// The parser also accepts timestamps with fractions of a second, whose
+	// length need not match a layout.
 	for _, layout := range timeLayouts {
+		if layout == preferred {
+			continue
+		}
 		if t, err := time.Parse(layout, s); err == nil {
 			return t.UTC(), true
 		}

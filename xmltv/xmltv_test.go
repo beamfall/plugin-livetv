@@ -147,17 +147,65 @@ func TestBounds(t *testing.T) {
 		t.Errorf("clip len = %d", len(got))
 	}
 	var b strings.Builder
-	b.WriteString(`<tv><programme start="20260101000000" channel="a">`)
+	b.WriteString(`<tv><channel id="a"><display-name> </display-name>`)
+	for range maxListItems + 4 {
+		b.WriteString(`<display-name>Name</display-name>`)
+	}
+	b.WriteString(`</channel><programme start="20260101000000" channel="a">
+		<category> </category><rating><value> </value></rating>`)
 	for range maxListItems + 4 {
 		b.WriteString(`<category>c</category><rating><value>v</value></rating>`)
 	}
 	b.WriteString(`<icon src=""/><icon src="https://i.example.test/x.png"/></programme></tv>`)
 	var got Programme
-	if err := Parse(strings.NewReader(b.String()), Handler{Programme: func(p Programme) error { got = p; return nil }}); err != nil {
+	var channel Channel
+	if err := Parse(strings.NewReader(b.String()), Handler{
+		Channel:   func(c Channel) error { channel = c; return nil },
+		Programme: func(p Programme) error { got = p; return nil },
+	}); err != nil {
 		t.Fatal(err)
+	}
+	if len(channel.DisplayNames) != maxListItems || channel.DisplayNames[0] != "Name" {
+		t.Errorf("display names = %v", channel.DisplayNames)
 	}
 	if len(got.Categories) != maxListItems || len(got.Ratings) != maxListItems || got.Icon != "https://i.example.test/x.png" {
 		t.Errorf("categories %d ratings %d icon %q", len(got.Categories), len(got.Ratings), got.Icon)
+	}
+}
+
+func TestMalformedListMetadata(t *testing.T) {
+	for _, input := range []string{
+		`<tv><channel id="a"><display-name>broken</channel></tv>`,
+		`<tv><programme start="20260101000000" channel="a"><rating><value>broken</rating></programme></tv>`,
+		`<tv><channel id="a">` + strings.Repeat(`<display-name>Name</display-name>`, maxListItems) +
+			`<display-name>broken</channel></tv>`,
+	} {
+		err := Parse(strings.NewReader(input), Handler{
+			Channel:   func(Channel) error { t.Error("emitted malformed channel"); return nil },
+			Programme: func(Programme) error { t.Error("emitted malformed programme"); return nil },
+		})
+		if err == nil {
+			t.Errorf("parsed malformed list metadata in %q", input)
+		}
+	}
+}
+
+func BenchmarkParseRepeatedProgrammeMetadata(b *testing.B) {
+	const field = "<category>News</category><rating system=\"TV\"><value>TV-G</value></rating>"
+	guide := "<tv><programme start=\"20260101000000\" channel=\"a\">" +
+		strings.Repeat(field, 256) + "</programme></tv>"
+	handler := Handler{Programme: func(p Programme) error {
+		if len(p.Categories) != maxListItems || len(p.Ratings) != maxListItems {
+			b.Fatalf("retained %d categories and %d ratings", len(p.Categories), len(p.Ratings))
+		}
+		return nil
+	}}
+	b.SetBytes(int64(len(guide)))
+	b.ReportAllocs()
+	for b.Loop() {
+		if err := Parse(strings.NewReader(guide), handler); err != nil {
+			b.Fatal(err)
+		}
 	}
 }
 

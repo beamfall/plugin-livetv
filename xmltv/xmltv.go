@@ -106,9 +106,9 @@ type icon struct {
 }
 
 type rawChannel struct {
-	ID           string `xml:"id,attr"`
-	DisplayNames []text `xml:"display-name"`
-	Icons        []icon `xml:"icon"`
+	ID           string   `xml:"id,attr"`
+	DisplayNames textList `xml:"display-name"`
+	Icons        []icon   `xml:"icon"`
 }
 
 type rawRating struct {
@@ -116,16 +116,50 @@ type rawRating struct {
 	Value  string `xml:"value"`
 }
 
+type textList []string
+
+// Decode up to the retention limit and check the XML syntax of later elements
+// without retaining their values.
+func (list *textList) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
+	if len(*list) == maxListItems {
+		return d.Skip()
+	}
+	var raw text
+	if err := d.DecodeElement(&raw, &start); err != nil {
+		return err
+	}
+	if value := clip(raw.Value); value != "" {
+		*list = append(*list, value)
+	}
+	return nil
+}
+
+type ratingList []Rating
+
+func (list *ratingList) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
+	if len(*list) == maxListItems {
+		return d.Skip()
+	}
+	var raw rawRating
+	if err := d.DecodeElement(&raw, &start); err != nil {
+		return err
+	}
+	if value := clip(raw.Value); value != "" {
+		*list = append(*list, Rating{System: clip(raw.System), Value: value})
+	}
+	return nil
+}
+
 type rawProgramme struct {
-	Start      string      `xml:"start,attr"`
-	Stop       string      `xml:"stop,attr"`
-	Channel    string      `xml:"channel,attr"`
-	Titles     []text      `xml:"title"`
-	SubTitles  []text      `xml:"sub-title"`
-	Descs      []text      `xml:"desc"`
-	Categories []text      `xml:"category"`
-	Icons      []icon      `xml:"icon"`
-	Ratings    []rawRating `xml:"rating"`
+	Start      string     `xml:"start,attr"`
+	Stop       string     `xml:"stop,attr"`
+	Channel    string     `xml:"channel,attr"`
+	Titles     []text     `xml:"title"`
+	SubTitles  []text     `xml:"sub-title"`
+	Descs      []text     `xml:"desc"`
+	Categories textList   `xml:"category"`
+	Icons      []icon     `xml:"icon"`
+	Ratings    ratingList `xml:"rating"`
 }
 
 func decodeChannel(d *xml.Decoder, start xml.StartElement, fn func(Channel) error) error {
@@ -136,7 +170,7 @@ func decodeChannel(d *xml.Decoder, start xml.StartElement, fn func(Channel) erro
 	if err := d.DecodeElement(&raw, &start); err != nil {
 		return fmt.Errorf("xmltv: channel: %w", err)
 	}
-	c := Channel{ID: clip(raw.ID), DisplayNames: texts(raw.DisplayNames), Icon: firstIcon(raw.Icons)}
+	c := Channel{ID: clip(raw.ID), DisplayNames: raw.DisplayNames, Icon: firstIcon(raw.Icons)}
 	if c.ID == "" {
 		return nil
 	}
@@ -163,13 +197,9 @@ func decodeProgramme(d *xml.Decoder, start xml.StartElement, fn func(Programme) 
 		Title:      first(raw.Titles),
 		SubTitle:   first(raw.SubTitles),
 		Desc:       first(raw.Descs),
-		Categories: texts(raw.Categories),
+		Categories: raw.Categories,
 		Icon:       firstIcon(raw.Icons),
-	}
-	for _, r := range raw.Ratings {
-		if v := clip(r.Value); v != "" && len(p.Ratings) < maxListItems {
-			p.Ratings = append(p.Ratings, Rating{System: clip(r.System), Value: v})
-		}
+		Ratings:    raw.Ratings,
 	}
 	return fn(p)
 }
@@ -227,16 +257,6 @@ func first(values []text) string {
 		}
 	}
 	return ""
-}
-
-func texts(values []text) []string {
-	var out []string
-	for _, v := range values {
-		if s := clip(v.Value); s != "" && len(out) < maxListItems {
-			out = append(out, s)
-		}
-	}
-	return out
 }
 
 func firstIcon(icons []icon) string {

@@ -145,17 +145,22 @@ func parseExtinf(s string) Entry {
 	return e
 }
 
-// splitTitle splits at the first comma outside double quotes.
+// splitTitle splits at the first comma outside a quoted value. A double quote
+// opens a quoted value anywhere; a single quote only right after '=', as in
+// parseAttrs, so an apostrophe in an unquoted value or the title is not one.
 func splitTitle(s string) (head, title string) {
-	quoted := false
+	var quote byte
 	for i := 0; i < len(s); i++ {
-		switch s[i] {
-		case '"':
-			quoted = !quoted
-		case ',':
-			if !quoted {
-				return s[:i], s[i+1:]
+		c := s[i]
+		switch {
+		case quote != 0:
+			if c == quote {
+				quote = 0
 			}
+		case c == '"' || (c == '\'' && i > 0 && s[i-1] == '='):
+			quote = c
+		case c == ',':
+			return s[:i], s[i+1:]
 		}
 	}
 	return s, ""

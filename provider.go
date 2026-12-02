@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/beamfall/plugin-livetv/m3u"
 	"github.com/beamfall/plugin-livetv/xmltv"
@@ -48,6 +49,14 @@ type Provider struct {
 }
 
 var _ sdk.LiveSourceProvider = (*Provider)(nil)
+
+// Format writes the provider's Config as Config.String does, for every fmt
+// verb and flag. Go cannot call Config's own redacting methods through the
+// provider's unexported cfg field, so without this %v and %+v of a Provider
+// would print the playlist and guide addresses and header values.
+func (p *Provider) Format(f fmt.State, _ rune) {
+	_, _ = fmt.Fprintf(f, "livetv.Provider{Config: %s}", p.cfg.String())
+}
 
 // NewProvider returns a provider for cfg that fetches through f.
 func NewProvider(cfg Config, f Fetcher) (*Provider, error) {
@@ -285,7 +294,7 @@ func (p *Provider) Schedule(ctx context.Context, window sdk.ScheduleWindow) ([]s
 	if err != nil {
 		return nil, err
 	}
-	g := guideCollector{ctx: ctx, lineup: l, window: window, nameKeys: map[string][]string{}, programmes: map[string][]xmltv.Programme{}}
+	g := guideCollector{ctx: ctx, lineup: l, window: window, nameKeys: map[string][]string{}, programmes: map[string][]xmltv.Programme{}, after: map[string]time.Time{}}
 	if err := xmltv.Parse(r, xmltv.Handler{Channel: g.channel, Programme: g.programme}); err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, ctxErr
@@ -352,6 +361,10 @@ type guideCollector struct {
 	window     sdk.ScheduleWindow
 	nameKeys   map[string][]string // guide channel id -> keys matched by display name
 	programmes map[string][]xmltv.Programme
+	// after is the earliest start at or after the window's end per guide
+	// channel: it ends an in-window programme that has no stop and no later
+	// programme inside the window.
+	after map[string]time.Time
 }
 
 func (g *guideCollector) channel(c xmltv.Channel) error {
@@ -376,7 +389,15 @@ func (g *guideCollector) programme(p xmltv.Programme) error {
 	}
 	// A programme with no stop may still reach into the window; its stop is
 	// inferred from the next programme once the guide is read.
-	if !p.Start.Before(g.window.To) || !p.Stop.IsZero() && !p.Stop.After(g.window.From) {
+	if !p.Start.Before(g.window.To) {
+		if len(g.keys(p.Channel)) > 0 {
+			if first, ok := g.after[p.Channel]; !ok || p.Start.Before(first) {
+				g.after[p.Channel] = p.Start
+			}
+		}
+		return nil
+	}
+	if !p.Stop.IsZero() && !p.Stop.After(g.window.From) {
 		return nil
 	}
 	if len(g.keys(p.Channel)) == 0 || len(g.programmes[p.Channel]) >= maxProgrammesPerChannel {
@@ -392,8 +413,12 @@ func (g *guideCollector) slots() []sdk.ScheduleSlot {
 		slices.SortStableFunc(programmes, func(a, b xmltv.Programme) int { return a.Start.Compare(b.Start) })
 		var kept []xmltv.Programme
 		for i, p := range programmes {
-			if p.Stop.IsZero() && i+1 < len(programmes) {
-				p.Stop = programmes[i+1].Start
+			if p.Stop.IsZero() {
+				if i+1 < len(programmes) {
+					p.Stop = programmes[i+1].Start
+				} else {
+					p.Stop = g.after[channelID]
+				}
 			}
 			if !p.Stop.After(p.Start) || !p.Stop.After(g.window.From) || len(kept) == sdk.MaxSlotsPerLiveSource {
 				continue

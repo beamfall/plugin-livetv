@@ -113,3 +113,22 @@ func TestGuideURLsCapped(t *testing.T) {
 		t.Fatalf("GuideURLs = %d, want 8", len(p.GuideURLs))
 	}
 }
+
+// A comma inside a single-quoted attribute value is part of the value, as
+// parseAttrs already treats it; the title starts at the first comma outside
+// any quoted value.
+func TestParseSingleQuotedValueWithComma(t *testing.T) {
+	data := "#EXTM3U\n" +
+		"#EXTINF:-1 tvg-name='News, Live' group-title='A, B' tvg-id=\"n\",Real Title\n" +
+		"https://h.example.test/a\n" +
+		"#EXTINF:-1 tvg-name=Bob's tvg-id=\"b\",Bob's Show\n" +
+		"https://h.example.test/b\n"
+	p := Parse([]byte(data))
+	want := []Entry{
+		{Title: "Real Title", GuideID: "n", GuideName: "News, Live", Group: "A, B", URL: "https://h.example.test/a"},
+		{Title: "Bob's Show", GuideID: "b", GuideName: "Bob's", URL: "https://h.example.test/b"},
+	}
+	if !reflect.DeepEqual(p.Entries, want) {
+		t.Fatalf("Entries =\n%#v\nwant\n%#v", p.Entries, want)
+	}
+}

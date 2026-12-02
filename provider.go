@@ -294,7 +294,11 @@ func (p *Provider) Schedule(ctx context.Context, window sdk.ScheduleWindow) ([]s
 	if err != nil {
 		return nil, err
 	}
-	g := guideCollector{ctx: ctx, lineup: l, window: window, nameKeys: map[string][]string{}, programmes: map[string][]xmltv.Programme{}, after: map[string]time.Time{}}
+	g := guideCollector{
+		ctx: ctx, lineup: l, window: window,
+		nameKeys: map[string][]string{}, programmes: map[string][]xmltv.Programme{},
+		before: map[string]xmltv.Programme{}, after: map[string]time.Time{},
+	}
 	if err := xmltv.Parse(r, xmltv.Handler{Channel: g.channel, Programme: g.programme}); err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, ctxErr
@@ -361,6 +365,9 @@ type guideCollector struct {
 	window     sdk.ScheduleWindow
 	nameKeys   map[string][]string // guide channel id -> keys matched by display name
 	programmes map[string][]xmltv.Programme
+	// before keeps the latest programme starting before the window per channel.
+	// An earlier programme without a stop cannot extend past that start.
+	before map[string]xmltv.Programme
 	// after is the earliest start at or after the window's end per guide
 	// channel: it ends an in-window programme that has no stop and no later
 	// programme inside the window.
@@ -387,20 +394,27 @@ func (g *guideCollector) programme(p xmltv.Programme) error {
 	if err := g.ctx.Err(); err != nil {
 		return err
 	}
-	// A programme with no stop may still reach into the window; its stop is
-	// inferred from the next programme once the guide is read.
+	if len(g.keys(p.Channel)) == 0 {
+		return nil
+	}
 	if !p.Start.Before(g.window.To) {
-		if len(g.keys(p.Channel)) > 0 {
-			if first, ok := g.after[p.Channel]; !ok || p.Start.Before(first) {
-				g.after[p.Channel] = p.Start
-			}
+		if first, ok := g.after[p.Channel]; !ok || p.Start.Before(first) {
+			g.after[p.Channel] = p.Start
 		}
 		return nil
+	}
+	if p.Start.Before(g.window.From) {
+		if latest, ok := g.before[p.Channel]; !ok || !p.Start.Before(latest.Start) {
+			g.before[p.Channel] = p
+		}
+		if p.Stop.IsZero() {
+			return nil
+		}
 	}
 	if !p.Stop.IsZero() && !p.Stop.After(g.window.From) {
 		return nil
 	}
-	if len(g.keys(p.Channel)) == 0 || len(g.programmes[p.Channel]) >= maxProgrammesPerChannel {
+	if len(g.programmes[p.Channel]) >= maxProgrammesPerChannel {
 		return nil
 	}
 	g.programmes[p.Channel] = append(g.programmes[p.Channel], p)
@@ -408,6 +422,11 @@ func (g *guideCollector) programme(p xmltv.Programme) error {
 }
 
 func (g *guideCollector) slots() []sdk.ScheduleSlot {
+	for channelID, programme := range g.before {
+		if programme.Stop.IsZero() {
+			g.programmes[channelID] = append(g.programmes[channelID], programme)
+		}
+	}
 	var out []sdk.ScheduleSlot
 	for channelID, programmes := range g.programmes {
 		slices.SortStableFunc(programmes, func(a, b xmltv.Programme) int { return a.Start.Compare(b.Start) })

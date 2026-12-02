@@ -124,6 +124,23 @@ func TestScheduleWithoutGuide(t *testing.T) {
 	}
 }
 
+func TestScheduleDoesNotExtendEarlierProgrammesPastTheirSuccessor(t *testing.T) {
+	f := fixtureFetcher(t)
+	f.docs[testGuideURL] = []byte(`<tv>
+		<programme channel="news.example" start="20261201090000" stop="20261201100000"><title>In window</title></programme>
+		<programme channel="news.example" start="20261201070000" stop="20261201073000"><title>Finished before window</title></programme>
+		<programme channel="news.example" start="20261201060000"><title>No explicit stop</title></programme>
+	</tv>`)
+	p := newTestProvider(t, secretConfig(), f)
+	got, err := p.Schedule(context.Background(), testWindow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got[0].Title != "In window" || got[1].Title != "In window" {
+		t.Fatalf("Schedule returned stale slots: %+v", got)
+	}
+}
+
 func TestScheduleErrors(t *testing.T) {
 	ctx := context.Background()
 	p := newTestProvider(t, secretConfig(), fixtureFetcher(t))

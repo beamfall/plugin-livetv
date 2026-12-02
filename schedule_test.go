@@ -82,6 +82,40 @@ func TestScheduleFromGuide(t *testing.T) {
 	}
 }
 
+func TestScheduleFallsBackToDisplayNameOnlyWhenGuideIDIsMissing(t *testing.T) {
+	playlist := "#EXTM3U\n#EXTINF:-1 tvg-id=\"expected\" tvg-name=\"Shared Name\",Viewer title\nhttps://stream.example.test/live\n"
+	alias := `<channel id="alias"><display-name>shared name</display-name></channel>
+		<programme channel="alias" start="20261201090000" stop="20261201100000"><title>Name match</title></programme>`
+	exactChannel := `<channel id="expected"><display-name>shared name</display-name></channel>`
+	exactProgramme := `<programme channel="expected" start="20261201090000" stop="20261201100000"><title>ID match</title></programme>`
+	for _, tc := range []struct{ name, contents, title string }{
+		{"missing ID", alias, "Name match"},
+		{"present ID", exactChannel + alias + exactProgramme, "ID match"},
+		{"present ID without programmes", exactChannel + alias, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &fakeFetcher{docs: map[string][]byte{
+				testPlaylistURL: []byte(playlist),
+				testGuideURL:    []byte("<tv>" + tc.contents + "</tv>"),
+			}}
+			p := newTestProvider(t, Config{PlaylistURL: testPlaylistURL, GuideURL: testGuideURL}, f)
+			got, err := p.Schedule(context.Background(), testWindow)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.title == "" {
+				if len(got) != 0 {
+					t.Fatalf("Schedule = %+v, want no slots from the alias", got)
+				}
+				return
+			}
+			if len(got) != 1 || got[0].SourceKey != sourceKey("expected") || got[0].Title != tc.title {
+				t.Fatalf("Schedule = %+v, want only %s", got, tc.title)
+			}
+		})
+	}
+}
+
 func slicesIndex(slots []sdk.ScheduleSlot, key, title string) int {
 	for i, s := range slots {
 		if s.SourceKey == key && s.Title == title {
@@ -166,8 +200,9 @@ func TestScheduleIncludesAnImplicitSlotStartingBeforeTheWindow(t *testing.T) {
 func BenchmarkGuideCollectorProgrammeAfterWindow(b *testing.B) {
 	collector := guideCollector{
 		ctx: context.Background(), window: testWindow,
-		lineup: &lineup{byGuideID: map[string][]string{"known": {"source-1", "source-2"}}},
-		after:  map[string]time.Time{},
+		lineup:        &lineup{byGuideID: map[string][]string{"known": {"source-1", "source-2"}}},
+		after:         map[string]time.Time{},
+		exactGuideIDs: map[string]bool{},
 	}
 	programme := xmltv.Programme{Channel: "known", Start: testWindow.To}
 	b.ReportAllocs()

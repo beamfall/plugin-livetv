@@ -394,7 +394,7 @@ func (g *guideCollector) programme(p xmltv.Programme) error {
 	if err := g.ctx.Err(); err != nil {
 		return err
 	}
-	if len(g.keys(p.Channel)) == 0 {
+	if len(g.lineup.byGuideID[p.Channel]) == 0 && len(g.nameKeys[p.Channel]) == 0 {
 		return nil
 	}
 	if !p.Start.Before(g.window.To) {

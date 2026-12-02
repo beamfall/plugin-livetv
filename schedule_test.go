@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/beamfall/plugin-livetv/xmltv"
 	sdk "github.com/beamfall/plugin-sdk"
 )
 
@@ -158,6 +159,21 @@ func TestScheduleIncludesAnImplicitSlotStartingBeforeTheWindow(t *testing.T) {
 	for _, slot := range got {
 		if slot.Title != "Crosses window start" || !slot.Start.Equal(at(7, 30)) || !slot.End.Equal(testWindow.To) {
 			t.Fatalf("Schedule returned unexpected slot: %+v", slot)
+		}
+	}
+}
+
+func BenchmarkGuideCollectorProgrammeAfterWindow(b *testing.B) {
+	collector := guideCollector{
+		ctx: context.Background(), window: testWindow,
+		lineup: &lineup{byGuideID: map[string][]string{"known": {"source-1", "source-2"}}},
+		after:  map[string]time.Time{},
+	}
+	programme := xmltv.Programme{Channel: "known", Start: testWindow.To}
+	b.ReportAllocs()
+	for b.Loop() {
+		if err := collector.programme(programme); err != nil {
+			b.Fatal(err)
 		}
 	}
 }

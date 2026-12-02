@@ -181,19 +181,38 @@ func skip(d *xml.Decoder) error {
 	return nil
 }
 
-// timeLayouts are the XMLTV date forms, tried after removing spaces: full
-// seconds or minutes, with or without a numeric zone. No zone means UTC.
-var timeLayouts = []string{
-	"20060102150405-0700",
-	"20060102150405",
-	"200601021504-0700",
-	"200601021504",
-}
+const (
+	secondsWithZone = "20060102150405-0700"
+	secondsInUTC    = "20060102150405"
+	minutesWithZone = "200601021504-0700"
+	minutesInUTC    = "200601021504"
+)
+
+var timeLayouts = []string{secondsWithZone, secondsInUTC, minutesWithZone, minutesInUTC}
 
 // ParseTime parses an XMLTV timestamp such as "20261130180000 +0100".
 func ParseTime(s string) (time.Time, bool) {
 	s = strings.ReplaceAll(strings.TrimSpace(s), " ", "")
+	// Choose the expected layout for ordinary guide times so valid timestamps
+	// do not allocate parse errors for the other layouts.
+	preferred := secondsWithZone
+	switch len(s) {
+	case len(secondsInUTC):
+		preferred = secondsInUTC
+	case len(minutesWithZone):
+		preferred = minutesWithZone
+	case len(minutesInUTC):
+		preferred = minutesInUTC
+	}
+	if t, err := time.Parse(preferred, s); err == nil {
+		return t.UTC(), true
+	}
+	// The parser also accepts timestamps with fractions of a second, whose
+	// length need not match a layout.
 	for _, layout := range timeLayouts {
+		if layout == preferred {
+			continue
+		}
 		if t, err := time.Parse(layout, s); err == nil {
 			return t.UTC(), true
 		}
@@ -253,22 +272,41 @@ func charsetReader(charset string, input io.Reader) (io.Reader, error) {
 
 // latin1Reader decodes ISO-8859-1, a superset of US-ASCII, to UTF-8.
 type latin1Reader struct {
-	r   *bufio.Reader
-	buf []byte
+	r       *bufio.Reader
+	pending byte
 }
 
 func (l *latin1Reader) Read(p []byte) (int, error) {
-	for len(l.buf) < len(p) {
+	if len(p) == 0 {
+		return 0, nil
+	}
+	n := 0
+	if l.pending != 0 {
+		p[0] = l.pending
+		l.pending = 0
+		n++
+	}
+	for n < len(p) {
 		b, err := l.r.ReadByte()
 		if err != nil {
-			if len(l.buf) > 0 {
-				break
-			}
-			return 0, err
+			return n, err
 		}
-		l.buf = utf8.AppendRune(l.buf, rune(b))
+		if b < utf8.RuneSelf {
+			p[n] = b
+			n++
+			continue
+		}
+
+		// Non-ASCII Latin-1 characters need exactly two UTF-8 bytes.
+		p[n] = 0xc0 | b>>6
+		n++
+		continuation := 0x80 | b&0x3f
+		if n == len(p) {
+			l.pending = continuation
+			break
+		}
+		p[n] = continuation
+		n++
 	}
-	n := copy(p, l.buf)
-	l.buf = l.buf[n:]
 	return n, nil
 }

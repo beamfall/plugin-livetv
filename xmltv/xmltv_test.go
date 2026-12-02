@@ -1,8 +1,10 @@
 package xmltv
 
 import (
+	"bufio"
 	"bytes"
 	"errors"
+	"io"
 	"os"
 	"reflect"
 	"strings"
@@ -104,7 +106,10 @@ func TestParseLatin1(t *testing.T) {
 
 func TestParseTime(t *testing.T) {
 	want := time.Date(2026, 11, 30, 17, 30, 0, 0, time.UTC)
-	for _, s := range []string{"20261130183000 +0100", "20261130173000", "202611301730", "202611301830 +0100", " 20261130173000+0000 "} {
+	for _, s := range []string{
+		"20261130183000 +0100", "20261130173000", "202611301730",
+		"202611301830 +0100", "20261130173000.0", " 20261130173000+0000 ",
+	} {
 		got, ok := ParseTime(s)
 		if !ok || !got.Equal(want) || got.Location() != time.UTC {
 			t.Errorf("ParseTime(%q) = %v %v", s, got, ok)
@@ -112,6 +117,27 @@ func TestParseTime(t *testing.T) {
 	}
 	if _, ok := ParseTime("2026-11-30"); ok {
 		t.Error("ParseTime accepted an ISO date")
+	}
+}
+
+func BenchmarkParseTime(b *testing.B) {
+	for _, tc := range []struct {
+		name string
+		raw  string
+	}{
+		{"UTCSeconds", "20261130173000"},
+		{"UTCMinutes", "202611301730"},
+		{"OffsetSeconds", "20261130183000 +0100"},
+		{"OffsetMinutes", "202611301830 +0100"},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				if _, ok := ParseTime(tc.raw); !ok {
+					b.Fatal("timestamp did not parse")
+				}
+			}
+		})
 	}
 }
 
@@ -136,11 +162,51 @@ func TestBounds(t *testing.T) {
 }
 
 func TestLatin1ReaderSmallBuffer(t *testing.T) {
-	r := &latin1Reader{r: nil}
-	r.buf = []byte("é")
+	r := &latin1Reader{r: bufio.NewReader(strings.NewReader("\xe9A"))}
+	if n, err := r.Read(nil); n != 0 || err != nil {
+		t.Fatalf("empty Read = %d %v", n, err)
+	}
 	p := make([]byte, 1)
-	n, err := r.Read(p)
-	if n != 1 || err != nil {
-		t.Fatalf("Read = %d %v", n, err)
+	for _, want := range []byte("éA") {
+		if n, err := r.Read(p); n != 1 || err != nil || p[0] != want {
+			t.Fatalf("Read = %d %v %x, want %x", n, err, p[:n], want)
+		}
+	}
+	if n, err := r.Read(p); n != 0 || err != io.EOF {
+		t.Fatalf("final Read = %d %v", n, err)
+	}
+}
+
+type terminalErrorReader struct {
+	err error
+}
+
+func (r *terminalErrorReader) Read(p []byte) (int, error) {
+	if r.err == nil {
+		return 0, io.EOF
+	}
+	err := r.err
+	r.err = nil
+	return copy(p, "Caf\xe9"), err
+}
+
+func TestLatin1ReaderPreservesTerminalError(t *testing.T) {
+	sentinel := errors.New("guide download interrupted")
+	r := &latin1Reader{r: bufio.NewReader(&terminalErrorReader{err: sentinel})}
+	got, err := io.ReadAll(r)
+	if string(got) != "Café" || !errors.Is(err, sentinel) {
+		t.Fatalf("ReadAll = %q, %v, want Café with original error", got, err)
+	}
+}
+
+func BenchmarkLatin1Reader(b *testing.B) {
+	guide := bytes.Repeat([]byte("Caf\xe9 TV\n"), 16*1024)
+	b.SetBytes(int64(len(guide)))
+	b.ReportAllocs()
+	for b.Loop() {
+		r := &latin1Reader{r: bufio.NewReader(bytes.NewReader(guide))}
+		if _, err := io.Copy(io.Discard, r); err != nil {
+			b.Fatal(err)
+		}
 	}
 }

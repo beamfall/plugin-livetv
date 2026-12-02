@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/beamfall/plugin-livetv/xmltv"
 	sdk "github.com/beamfall/plugin-sdk"
 )
 
@@ -81,6 +82,58 @@ func TestScheduleFromGuide(t *testing.T) {
 	}
 }
 
+func TestScheduleFallsBackToDisplayNameOnlyWhenGuideIDIsMissing(t *testing.T) {
+	playlist := "#EXTM3U\n#EXTINF:-1 tvg-id=\"expected\" tvg-name=\"Shared Name\",Viewer title\nhttps://stream.example.test/live\n"
+	alias := `<channel id="alias"><display-name>shared name</display-name></channel>
+		<programme channel="alias" start="20261201090000" stop="20261201100000"><title>Name match</title></programme>`
+	exactChannel := `<channel id="expected"><display-name>shared name</display-name></channel>`
+	exactProgramme := `<programme channel="expected" start="20261201090000" stop="20261201100000"><title>ID match</title></programme>`
+	for _, tc := range []struct{ name, contents, title string }{
+		{"missing ID", alias, "Name match"},
+		{"present ID", exactChannel + alias + exactProgramme, "ID match"},
+		{"present ID without programmes", exactChannel + alias, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &fakeFetcher{docs: map[string][]byte{
+				testPlaylistURL: []byte(playlist),
+				testGuideURL:    []byte("<tv>" + tc.contents + "</tv>"),
+			}}
+			p := newTestProvider(t, Config{PlaylistURL: testPlaylistURL, GuideURL: testGuideURL}, f)
+			got, err := p.Schedule(context.Background(), testWindow)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.title == "" {
+				if len(got) != 0 {
+					t.Fatalf("Schedule = %+v, want no slots from the alias", got)
+				}
+				return
+			}
+			if len(got) != 1 || got[0].SourceKey != sourceKey("expected") || got[0].Title != tc.title {
+				t.Fatalf("Schedule = %+v, want only %s", got, tc.title)
+			}
+		})
+	}
+}
+
+func TestScheduleMatchesUnicodeCaseFoldedDisplayNames(t *testing.T) {
+	playlist := "#EXTM3U\n#EXTINF:-1 tvg-id=\"old\" tvg-name=\"ΚΟΣΜΟΣ\",Viewer title\nhttps://stream.example.test/live\n"
+	guide := `<tv><channel id="new"><display-name>κοσμος</display-name></channel>
+		<programme channel="new" start="20261201090000" stop="20261201100000"><title>News</title></programme></tv>`
+	f := &fakeFetcher{docs: map[string][]byte{
+		testPlaylistURL: []byte(playlist),
+		testGuideURL:    []byte(guide),
+	}}
+	p := newTestProvider(t, Config{PlaylistURL: testPlaylistURL, GuideURL: testGuideURL}, f)
+	got, err := p.Schedule(context.Background(), testWindow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].SourceKey != sourceKey("old") {
+		t.Fatalf("Schedule = %+v, want the case-folded match", got)
+	}
+}
+
 func slicesIndex(slots []sdk.ScheduleSlot, key, title string) int {
 	for i, s := range slots {
 		if s.SourceKey == key && s.Title == title {
@@ -124,6 +177,60 @@ func TestScheduleWithoutGuide(t *testing.T) {
 	}
 }
 
+func TestScheduleDoesNotExtendEarlierProgrammesPastTheirSuccessor(t *testing.T) {
+	f := fixtureFetcher(t)
+	f.docs[testGuideURL] = []byte(`<tv>
+		<programme channel="news.example" start="20261201090000" stop="20261201100000"><title>In window</title></programme>
+		<programme channel="news.example" start="20261201070000" stop="20261201073000"><title>Finished before window</title></programme>
+		<programme channel="news.example" start="20261201060000"><title>No explicit stop</title></programme>
+	</tv>`)
+	p := newTestProvider(t, secretConfig(), f)
+	got, err := p.Schedule(context.Background(), testWindow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got[0].Title != "In window" || got[1].Title != "In window" {
+		t.Fatalf("Schedule returned stale slots: %+v", got)
+	}
+}
+
+func TestScheduleIncludesAnImplicitSlotStartingBeforeTheWindow(t *testing.T) {
+	f := fixtureFetcher(t)
+	f.docs[testGuideURL] = []byte(`<tv>
+		<programme channel="news.example" start="20261201120000"><title>After window</title></programme>
+		<programme channel="news.example" start="20261201073000"><title>Crosses window start</title></programme>
+	</tv>`)
+	p := newTestProvider(t, secretConfig(), f)
+	got, err := p.Schedule(context.Background(), testWindow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("Schedule returned %d slots, want one per News source", len(got))
+	}
+	for _, slot := range got {
+		if slot.Title != "Crosses window start" || !slot.Start.Equal(at(7, 30)) || !slot.End.Equal(testWindow.To) {
+			t.Fatalf("Schedule returned unexpected slot: %+v", slot)
+		}
+	}
+}
+
+func BenchmarkGuideCollectorProgrammeAfterWindow(b *testing.B) {
+	collector := guideCollector{
+		ctx: context.Background(), window: testWindow,
+		lineup:        &lineup{byGuideID: map[string][]string{"known": {"source-1", "source-2"}}},
+		after:         map[string]time.Time{},
+		exactGuideIDs: map[string]bool{},
+	}
+	programme := xmltv.Programme{Channel: "known", Start: testWindow.To}
+	b.ReportAllocs()
+	for b.Loop() {
+		if err := collector.programme(programme); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
 func TestScheduleErrors(t *testing.T) {
 	ctx := context.Background()
 	p := newTestProvider(t, secretConfig(), fixtureFetcher(t))
@@ -151,6 +258,25 @@ func TestScheduleErrors(t *testing.T) {
 			t.Fatalf("%s: err = %v, want a guide error", name, err)
 		}
 		assertNoSecret(t, name, err.Error())
+	}
+}
+
+func TestScheduleRedactsGuideParserErrors(t *testing.T) {
+	const privateMetadata = "private-feed-metadata"
+	f := fixtureFetcher(t)
+	f.docs[testGuideURL] = []byte(`<?xml version="1.0" encoding="` + privateMetadata + `"?><tv/>`)
+
+	slots, err := newTestProvider(t, secretConfig(), f).Schedule(context.Background(), testWindow)
+	if slots != nil || err == nil {
+		t.Fatalf("Schedule returned %d slots and error %v, want a guide error", len(slots), err)
+	}
+	for _, format := range []string{"%s", "%q", "%v", "%+v", "%#v"} {
+		if rendered := fmt.Sprintf(format, err); strings.Contains(rendered, privateMetadata) {
+			t.Errorf("Schedule includes raw guide metadata in an error formatted with %s", format)
+		}
+	}
+	if errors.Unwrap(err) == nil {
+		t.Fatal("Schedule discarded the parser error")
 	}
 }
 
@@ -223,6 +349,46 @@ func TestScheduleCapsSlotsPerSource(t *testing.T) {
 	}
 	if len(got) != 2*sdk.MaxSlotsPerLiveSource {
 		t.Fatalf("slots = %d, want %d per source", len(got), sdk.MaxSlotsPerLiveSource)
+	}
+}
+
+func TestScheduleCapsSlotsAcrossGuideAliasesForTheSameSource(t *testing.T) {
+	playlist := "#EXTM3U\n#EXTINF:-1 tvg-name=\"One Source\",One Source\nhttps://stream.example.test/live\n"
+	perAlias := sdk.MaxSlotsPerLiveSource/2 + 10
+	var guide strings.Builder
+	guide.WriteString(`<tv>
+		<channel id="later"><display-name>One Source</display-name></channel>
+		<channel id="earlier"><display-name>One Source</display-name></channel>
+		<channel id="no-stop"><display-name>One Source</display-name></channel>
+		<programme channel="no-stop" start="20261201080000"><title>Missing stop</title></programme>`)
+	for _, alias := range []struct {
+		id    string
+		first int
+	}{{"later", 1}, {"earlier", 0}} {
+		for i := range perAlias {
+			start := testWindow.From.Add(time.Duration(alias.first+2*i) * time.Minute)
+			fmt.Fprintf(&guide, `<programme channel="%s" start="%s" stop="%s"><title>Programme</title></programme>`,
+				alias.id, start.Format("20060102150405"), start.Add(time.Minute).Format("20060102150405"))
+		}
+	}
+	guide.WriteString("</tv>")
+	fetcher := &fakeFetcher{docs: map[string][]byte{
+		testPlaylistURL: []byte(playlist),
+		testGuideURL:    []byte(guide.String()),
+	}}
+	window := sdk.ScheduleWindow{From: testWindow.From, To: testWindow.From.Add(7 * 24 * time.Hour)}
+	provider := newTestProvider(t, Config{PlaylistURL: testPlaylistURL, GuideURL: testGuideURL}, fetcher)
+	slots, err := provider.Schedule(context.Background(), window)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(slots) != sdk.MaxSlotsPerLiveSource {
+		t.Fatalf("got %d slots for one source, want %d", len(slots), sdk.MaxSlotsPerLiveSource)
+	}
+	for i, slot := range slots {
+		if want := window.From.Add(time.Duration(i) * time.Minute); !slot.Start.Equal(want) {
+			t.Fatalf("slot %d starts at %v, want %v", i, slot.Start, want)
+		}
 	}
 }
 

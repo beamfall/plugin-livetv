@@ -18,6 +18,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/beamfall/plugin-livetv/m3u"
 	"github.com/beamfall/plugin-livetv/xmltv"
@@ -75,18 +76,34 @@ func NewProvider(cfg Config, f Fetcher) (*Provider, error) {
 // stream is what Resolve needs for one Live Source. It never leaves the
 // provider except as an sdk.LiveOrigin.
 type stream struct {
-	url       *url.URL
-	userAgent string
-	referrer  string
+	url          *url.URL
+	guideID      string
+	displayNames [2]string
+	userAgent    string
+	referrer     string
 }
 
 // lineup is one parsed playlist.
 type lineup struct {
-	sources    []sdk.LiveSource
-	streams    map[string]stream   // by locator
-	byGuideID  map[string][]string // guide id -> source keys
-	byName     map[string][]string // folded name -> keys of sources with no guide id
-	guideHints []string
+	sources       []sdk.LiveSource
+	streams       map[string]stream   // by locator
+	byGuideID     map[string][]string // guide id -> source keys
+	guideHints    []string
+	nameIndexOnce sync.Once
+	byName        map[string][]string // folded name -> source keys for fallback
+}
+
+func (l *lineup) keysForDisplayName(name string) []string {
+	l.nameIndexOnce.Do(func() {
+		l.byName = make(map[string][]string)
+		for _, source := range l.sources {
+			names := l.streams[source.Key].displayNames
+			for _, displayName := range uniqueFolded(names[:]...) {
+				l.byName[displayName] = append(l.byName[displayName], source.Key)
+			}
+		}
+	})
+	return l.byName[name]
 }
 
 // Lineup fetches the playlist and returns its Live Sources.
@@ -120,12 +137,12 @@ func buildLineup(pl m3u.Playlist, cfg Config) *lineup {
 	l := &lineup{
 		streams:    map[string]stream{},
 		byGuideID:  map[string][]string{},
-		byName:     map[string][]string{},
 		guideHints: pl.GuideURLs,
 	}
 	type kept struct {
 		entry    m3u.Entry
 		identity string
+		url      *url.URL
 	}
 	var entries []kept
 	numbered := false
@@ -136,14 +153,15 @@ func buildLineup(pl m3u.Playlist, cfg Config) *lineup {
 		if len(cfg.Groups) > 0 && !slices.ContainsFunc(cfg.Groups, func(g string) bool { return strings.EqualFold(g, e.Group) }) {
 			continue
 		}
-		if streamURL(e.URL) == nil {
+		origin := streamURL(e.URL)
+		if origin == nil {
 			continue
 		}
 		identity := cmp.Or(e.GuideID, e.GuideName, e.Title)
 		if identity == "" {
 			continue
 		}
-		entries = append(entries, kept{e, identity})
+		entries = append(entries, kept{entry: e, identity: identity, url: origin})
 		numbered = numbered || e.Number != ""
 	}
 	seen := map[string]int{}
@@ -166,13 +184,12 @@ func buildLineup(pl m3u.Playlist, cfg Config) *lineup {
 			MaxTunes:   cfg.MaxTunes,
 		}
 		l.sources = append(l.sources, src)
-		l.streams[key] = stream{url: streamURL(k.entry.URL), userAgent: k.entry.UserAgent, referrer: k.entry.Referrer}
+		l.streams[key] = stream{
+			url: k.url, guideID: k.entry.GuideID, displayNames: [2]string{k.entry.GuideName, k.entry.Title},
+			userAgent: k.entry.UserAgent, referrer: k.entry.Referrer,
+		}
 		if k.entry.GuideID != "" {
 			l.byGuideID[k.entry.GuideID] = append(l.byGuideID[k.entry.GuideID], key)
-			continue
-		}
-		for _, name := range uniqueFolded(k.entry.GuideName, k.entry.Title) {
-			l.byName[name] = append(l.byName[name], key)
 		}
 	}
 	return l
@@ -189,11 +206,19 @@ func sourceKey(identity string) string {
 func uniqueFolded(names ...string) []string {
 	var out []string
 	for _, n := range names {
-		if f := strings.ToLower(strings.TrimSpace(n)); f != "" && !slices.Contains(out, f) {
+		if f := strings.Map(foldRune, strings.TrimSpace(n)); f != "" && !slices.Contains(out, f) {
 			out = append(out, f)
 		}
 	}
 	return out
+}
+
+func foldRune(r rune) rune {
+	first := r
+	for next := unicode.SimpleFold(r); next != r; next = unicode.SimpleFold(next) {
+		first = min(first, next)
+	}
+	return first
 }
 
 // streamURL parses an absolute http or https address with a host, or
@@ -294,7 +319,12 @@ func (p *Provider) Schedule(ctx context.Context, window sdk.ScheduleWindow) ([]s
 	if err != nil {
 		return nil, err
 	}
-	g := guideCollector{ctx: ctx, lineup: l, window: window, nameKeys: map[string][]string{}, programmes: map[string][]xmltv.Programme{}, after: map[string]time.Time{}}
+	g := guideCollector{
+		ctx: ctx, lineup: l, window: window,
+		nameKeys: map[string][]string{}, programmes: map[string][]xmltv.Programme{},
+		before: map[string]xmltv.Programme{}, after: map[string]time.Time{},
+		exactGuideIDs: map[string]bool{},
+	}
 	if err := xmltv.Parse(r, xmltv.Handler{Channel: g.channel, Programme: g.programme}); err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, ctxErr
@@ -302,7 +332,7 @@ func (p *Provider) Schedule(ctx context.Context, window sdk.ScheduleWindow) ([]s
 		if errors.Is(err, errTooLarge) {
 			return nil, &fetchError{document: "guide", cause: err}
 		}
-		return nil, fmt.Errorf("livetv: reading the guide: %w", err)
+		return nil, &guideReadError{cause: err}
 	}
 	return g.slots(), nil
 }
@@ -316,6 +346,15 @@ func firstValid(urls []string) string {
 	return ""
 }
 
+// guideReadError keeps decoder diagnostics, which can quote upstream data,
+// out of ordinary error formatting.
+type guideReadError struct {
+	cause error
+}
+
+func (e *guideReadError) Error() string { return "livetv: reading the guide failed" }
+func (e *guideReadError) Unwrap() error { return e.cause }
+
 // guideReader returns a reader over the guide, decompressing gzip within
 // MaxGuideDecodedBytes.
 func guideReader(data []byte) (io.Reader, error) {
@@ -324,7 +363,7 @@ func guideReader(data []byte) (io.Reader, error) {
 	}
 	zr, err := gzip.NewReader(bytes.NewReader(data))
 	if err != nil {
-		return nil, fmt.Errorf("livetv: reading the guide: %w", err)
+		return nil, &guideReadError{cause: err}
 	}
 	return &cappedReader{r: zr, left: guideDecodedLimit}, nil
 }
@@ -361,6 +400,12 @@ type guideCollector struct {
 	window     sdk.ScheduleWindow
 	nameKeys   map[string][]string // guide channel id -> keys matched by display name
 	programmes map[string][]xmltv.Programme
+	// exactGuideIDs also records guide channels with no programmes in the window,
+	// so an exact ID is never replaced by an unrelated same-named channel.
+	exactGuideIDs map[string]bool
+	// before keeps the latest programme starting before the window per channel.
+	// An earlier programme without a stop cannot extend past that start.
+	before map[string]xmltv.Programme
 	// after is the earliest start at or after the window's end per guide
 	// channel: it ends an in-window programme that has no stop and no later
 	// programme inside the window.
@@ -368,8 +413,11 @@ type guideCollector struct {
 }
 
 func (g *guideCollector) channel(c xmltv.Channel) error {
+	if len(g.lineup.byGuideID[c.ID]) > 0 {
+		g.exactGuideIDs[c.ID] = true
+	}
 	for _, name := range uniqueFolded(c.DisplayNames...) {
-		for _, key := range g.lineup.byName[name] {
+		for _, key := range g.lineup.keysForDisplayName(name) {
 			if !slices.Contains(g.nameKeys[c.ID], key) {
 				g.nameKeys[c.ID] = append(g.nameKeys[c.ID], key)
 			}
@@ -379,7 +427,13 @@ func (g *guideCollector) channel(c xmltv.Channel) error {
 }
 
 func (g *guideCollector) keys(channelID string) []string {
-	return append(slices.Clone(g.lineup.byGuideID[channelID]), g.nameKeys[channelID]...)
+	keys := slices.Clone(g.lineup.byGuideID[channelID])
+	for _, key := range g.nameKeys[channelID] {
+		if !g.exactGuideIDs[g.lineup.streams[key].guideID] {
+			keys = append(keys, key)
+		}
+	}
+	return keys
 }
 
 func (g *guideCollector) programme(p xmltv.Programme) error {
@@ -387,20 +441,29 @@ func (g *guideCollector) programme(p xmltv.Programme) error {
 	if err := g.ctx.Err(); err != nil {
 		return err
 	}
-	// A programme with no stop may still reach into the window; its stop is
-	// inferred from the next programme once the guide is read.
+	if len(g.lineup.byGuideID[p.Channel]) > 0 {
+		g.exactGuideIDs[p.Channel] = true
+	} else if len(g.nameKeys[p.Channel]) == 0 {
+		return nil
+	}
 	if !p.Start.Before(g.window.To) {
-		if len(g.keys(p.Channel)) > 0 {
-			if first, ok := g.after[p.Channel]; !ok || p.Start.Before(first) {
-				g.after[p.Channel] = p.Start
-			}
+		if first, ok := g.after[p.Channel]; !ok || p.Start.Before(first) {
+			g.after[p.Channel] = p.Start
 		}
 		return nil
+	}
+	if p.Start.Before(g.window.From) {
+		if latest, ok := g.before[p.Channel]; !ok || !p.Start.Before(latest.Start) {
+			g.before[p.Channel] = p
+		}
+		if p.Stop.IsZero() {
+			return nil
+		}
 	}
 	if !p.Stop.IsZero() && !p.Stop.After(g.window.From) {
 		return nil
 	}
-	if len(g.keys(p.Channel)) == 0 || len(g.programmes[p.Channel]) >= maxProgrammesPerChannel {
+	if len(g.programmes[p.Channel]) >= maxProgrammesPerChannel {
 		return nil
 	}
 	g.programmes[p.Channel] = append(g.programmes[p.Channel], p)
@@ -408,8 +471,14 @@ func (g *guideCollector) programme(p xmltv.Programme) error {
 }
 
 func (g *guideCollector) slots() []sdk.ScheduleSlot {
-	var out []sdk.ScheduleSlot
-	for channelID, programmes := range g.programmes {
+	for channelID, programme := range g.before {
+		if programme.Stop.IsZero() {
+			g.programmes[channelID] = append(g.programmes[channelID], programme)
+		}
+	}
+	bySource := make(map[string][]xmltv.Programme)
+	for _, channelID := range slices.Sorted(maps.Keys(g.programmes)) {
+		programmes := g.programmes[channelID]
 		slices.SortStableFunc(programmes, func(a, b xmltv.Programme) int { return a.Start.Compare(b.Start) })
 		var kept []xmltv.Programme
 		for i, p := range programmes {
@@ -420,29 +489,62 @@ func (g *guideCollector) slots() []sdk.ScheduleSlot {
 					p.Stop = g.after[channelID]
 				}
 			}
-			if !p.Stop.After(p.Start) || !p.Stop.After(g.window.From) || len(kept) == sdk.MaxSlotsPerLiveSource {
+			if !p.Stop.After(p.Start) || !p.Stop.After(g.window.From) {
 				continue
 			}
 			kept = append(kept, p)
-		}
-		for _, key := range g.keys(channelID) {
-			for _, p := range kept {
-				out = append(out, sdk.ScheduleSlot{
-					SourceKey:  key,
-					Start:      p.Start,
-					End:        p.Stop,
-					Title:      p.Title,
-					Subtitle:   p.SubTitle,
-					Summary:    p.Desc,
-					Tags:       slices.Clone(p.Categories),
-					ArtworkRef: artworkRef(p.Icon),
-					Rating:     slotRating(p.Ratings),
-				})
+			if len(kept) == sdk.MaxSlotsPerLiveSource {
+				break
 			}
 		}
+		if len(kept) == 0 {
+			continue
+		}
+		slices.SortStableFunc(kept, compareGuideProgrammes)
+		for _, key := range g.keys(channelID) {
+			bySource[key] = mergeGuideProgrammes(bySource[key], kept)
+		}
 	}
-	slices.SortFunc(out, func(a, b sdk.ScheduleSlot) int {
-		return cmp.Or(strings.Compare(a.SourceKey, b.SourceKey), a.Start.Compare(b.Start), strings.Compare(a.Title, b.Title))
-	})
+	var out []sdk.ScheduleSlot
+	for _, key := range slices.Sorted(maps.Keys(bySource)) {
+		for _, p := range bySource[key] {
+			out = append(out, sdk.ScheduleSlot{
+				SourceKey:  key,
+				Start:      p.Start,
+				End:        p.Stop,
+				Title:      p.Title,
+				Subtitle:   p.SubTitle,
+				Summary:    p.Desc,
+				Tags:       slices.Clone(p.Categories),
+				ArtworkRef: artworkRef(p.Icon),
+				Rating:     slotRating(p.Ratings),
+			})
+		}
+	}
 	return out
+}
+
+func compareGuideProgrammes(a, b xmltv.Programme) int {
+	return cmp.Or(a.Start.Compare(b.Start), strings.Compare(a.Title, b.Title))
+}
+
+// Multiple XMLTV channel IDs can match one source by display name. Keep the
+// earliest programmes across all aliases, within a single per-source budget.
+func mergeGuideProgrammes(a, b []xmltv.Programme) []xmltv.Programme {
+	if len(a) == 0 {
+		return b
+	}
+	limit := min(len(a)+len(b), sdk.MaxSlotsPerLiveSource)
+	merged := make([]xmltv.Programme, 0, limit)
+	for len(merged) < limit && len(a) > 0 && len(b) > 0 {
+		if compareGuideProgrammes(a[0], b[0]) <= 0 {
+			merged = append(merged, a[0])
+			a = a[1:]
+		} else {
+			merged = append(merged, b[0])
+			b = b[1:]
+		}
+	}
+	merged = append(merged, a[:min(limit-len(merged), len(a))]...)
+	return append(merged, b[:min(limit-len(merged), len(b))]...)
 }

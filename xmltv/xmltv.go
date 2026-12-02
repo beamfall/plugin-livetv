@@ -253,22 +253,41 @@ func charsetReader(charset string, input io.Reader) (io.Reader, error) {
 
 // latin1Reader decodes ISO-8859-1, a superset of US-ASCII, to UTF-8.
 type latin1Reader struct {
-	r   *bufio.Reader
-	buf []byte
+	r       *bufio.Reader
+	pending byte
 }
 
 func (l *latin1Reader) Read(p []byte) (int, error) {
-	for len(l.buf) < len(p) {
+	if len(p) == 0 {
+		return 0, nil
+	}
+	n := 0
+	if l.pending != 0 {
+		p[0] = l.pending
+		l.pending = 0
+		n++
+	}
+	for n < len(p) {
 		b, err := l.r.ReadByte()
 		if err != nil {
-			if len(l.buf) > 0 {
-				break
-			}
-			return 0, err
+			return n, err
 		}
-		l.buf = utf8.AppendRune(l.buf, rune(b))
+		if b < utf8.RuneSelf {
+			p[n] = b
+			n++
+			continue
+		}
+
+		// Non-ASCII Latin-1 characters need exactly two UTF-8 bytes.
+		p[n] = 0xc0 | b>>6
+		n++
+		continuation := 0x80 | b&0x3f
+		if n == len(p) {
+			l.pending = continuation
+			break
+		}
+		p[n] = continuation
+		n++
 	}
-	n := copy(p, l.buf)
-	l.buf = l.buf[n:]
 	return n, nil
 }

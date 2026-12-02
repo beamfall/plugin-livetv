@@ -1,8 +1,10 @@
 package xmltv
 
 import (
+	"bufio"
 	"bytes"
 	"errors"
+	"io"
 	"os"
 	"reflect"
 	"strings"
@@ -136,11 +138,51 @@ func TestBounds(t *testing.T) {
 }
 
 func TestLatin1ReaderSmallBuffer(t *testing.T) {
-	r := &latin1Reader{r: nil}
-	r.buf = []byte("é")
+	r := &latin1Reader{r: bufio.NewReader(strings.NewReader("\xe9A"))}
+	if n, err := r.Read(nil); n != 0 || err != nil {
+		t.Fatalf("empty Read = %d %v", n, err)
+	}
 	p := make([]byte, 1)
-	n, err := r.Read(p)
-	if n != 1 || err != nil {
-		t.Fatalf("Read = %d %v", n, err)
+	for _, want := range []byte("éA") {
+		if n, err := r.Read(p); n != 1 || err != nil || p[0] != want {
+			t.Fatalf("Read = %d %v %x, want %x", n, err, p[:n], want)
+		}
+	}
+	if n, err := r.Read(p); n != 0 || err != io.EOF {
+		t.Fatalf("final Read = %d %v", n, err)
+	}
+}
+
+type terminalErrorReader struct {
+	err error
+}
+
+func (r *terminalErrorReader) Read(p []byte) (int, error) {
+	if r.err == nil {
+		return 0, io.EOF
+	}
+	err := r.err
+	r.err = nil
+	return copy(p, "Caf\xe9"), err
+}
+
+func TestLatin1ReaderPreservesTerminalError(t *testing.T) {
+	sentinel := errors.New("guide download interrupted")
+	r := &latin1Reader{r: bufio.NewReader(&terminalErrorReader{err: sentinel})}
+	got, err := io.ReadAll(r)
+	if string(got) != "Café" || !errors.Is(err, sentinel) {
+		t.Fatalf("ReadAll = %q, %v, want Café with original error", got, err)
+	}
+}
+
+func BenchmarkLatin1Reader(b *testing.B) {
+	guide := bytes.Repeat([]byte("Caf\xe9 TV\n"), 16*1024)
+	b.SetBytes(int64(len(guide)))
+	b.ReportAllocs()
+	for b.Loop() {
+		r := &latin1Reader{r: bufio.NewReader(bytes.NewReader(guide))}
+		if _, err := io.Copy(io.Discard, r); err != nil {
+			b.Fatal(err)
+		}
 	}
 }

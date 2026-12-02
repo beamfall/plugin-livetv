@@ -467,8 +467,9 @@ func (g *guideCollector) slots() []sdk.ScheduleSlot {
 			g.programmes[channelID] = append(g.programmes[channelID], programme)
 		}
 	}
-	var out []sdk.ScheduleSlot
-	for channelID, programmes := range g.programmes {
+	bySource := make(map[string][]xmltv.Programme)
+	for _, channelID := range slices.Sorted(maps.Keys(g.programmes)) {
+		programmes := g.programmes[channelID]
 		slices.SortStableFunc(programmes, func(a, b xmltv.Programme) int { return a.Start.Compare(b.Start) })
 		var kept []xmltv.Programme
 		for i, p := range programmes {
@@ -479,29 +480,62 @@ func (g *guideCollector) slots() []sdk.ScheduleSlot {
 					p.Stop = g.after[channelID]
 				}
 			}
-			if !p.Stop.After(p.Start) || !p.Stop.After(g.window.From) || len(kept) == sdk.MaxSlotsPerLiveSource {
+			if !p.Stop.After(p.Start) || !p.Stop.After(g.window.From) {
 				continue
 			}
 			kept = append(kept, p)
-		}
-		for _, key := range g.keys(channelID) {
-			for _, p := range kept {
-				out = append(out, sdk.ScheduleSlot{
-					SourceKey:  key,
-					Start:      p.Start,
-					End:        p.Stop,
-					Title:      p.Title,
-					Subtitle:   p.SubTitle,
-					Summary:    p.Desc,
-					Tags:       slices.Clone(p.Categories),
-					ArtworkRef: artworkRef(p.Icon),
-					Rating:     slotRating(p.Ratings),
-				})
+			if len(kept) == sdk.MaxSlotsPerLiveSource {
+				break
 			}
 		}
+		if len(kept) == 0 {
+			continue
+		}
+		slices.SortStableFunc(kept, compareGuideProgrammes)
+		for _, key := range g.keys(channelID) {
+			bySource[key] = mergeGuideProgrammes(bySource[key], kept)
+		}
 	}
-	slices.SortFunc(out, func(a, b sdk.ScheduleSlot) int {
-		return cmp.Or(strings.Compare(a.SourceKey, b.SourceKey), a.Start.Compare(b.Start), strings.Compare(a.Title, b.Title))
-	})
+	var out []sdk.ScheduleSlot
+	for _, key := range slices.Sorted(maps.Keys(bySource)) {
+		for _, p := range bySource[key] {
+			out = append(out, sdk.ScheduleSlot{
+				SourceKey:  key,
+				Start:      p.Start,
+				End:        p.Stop,
+				Title:      p.Title,
+				Subtitle:   p.SubTitle,
+				Summary:    p.Desc,
+				Tags:       slices.Clone(p.Categories),
+				ArtworkRef: artworkRef(p.Icon),
+				Rating:     slotRating(p.Ratings),
+			})
+		}
+	}
 	return out
+}
+
+func compareGuideProgrammes(a, b xmltv.Programme) int {
+	return cmp.Or(a.Start.Compare(b.Start), strings.Compare(a.Title, b.Title))
+}
+
+// Multiple XMLTV channel IDs can match one source by display name. Keep the
+// earliest programmes across all aliases, within a single per-source budget.
+func mergeGuideProgrammes(a, b []xmltv.Programme) []xmltv.Programme {
+	if len(a) == 0 {
+		return b
+	}
+	limit := min(len(a)+len(b), sdk.MaxSlotsPerLiveSource)
+	merged := make([]xmltv.Programme, 0, limit)
+	for len(merged) < limit && len(a) > 0 && len(b) > 0 {
+		if compareGuideProgrammes(a[0], b[0]) <= 0 {
+			merged = append(merged, a[0])
+			a = a[1:]
+		} else {
+			merged = append(merged, b[0])
+			b = b[1:]
+		}
+	}
+	merged = append(merged, a[:min(limit-len(merged), len(a))]...)
+	return append(merged, b[:min(limit-len(merged), len(b))]...)
 }

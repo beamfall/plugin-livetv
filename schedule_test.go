@@ -333,6 +333,44 @@ func TestScheduleCapsSlotsPerSource(t *testing.T) {
 	}
 }
 
+func TestScheduleCapsSlotsAcrossGuideAliasesForTheSameSource(t *testing.T) {
+	playlist := "#EXTM3U\n#EXTINF:-1 tvg-name=\"One Source\",One Source\nhttps://stream.example.test/live\n"
+	perAlias := sdk.MaxSlotsPerLiveSource/2 + 10
+	var guide strings.Builder
+	guide.WriteString(`<tv>
+		<channel id="later"><display-name>One Source</display-name></channel>
+		<channel id="earlier"><display-name>One Source</display-name></channel>`)
+	for _, alias := range []struct {
+		id    string
+		first int
+	}{{"later", 1}, {"earlier", 0}} {
+		for i := range perAlias {
+			start := testWindow.From.Add(time.Duration(alias.first+2*i) * time.Minute)
+			fmt.Fprintf(&guide, `<programme channel="%s" start="%s" stop="%s"><title>Programme</title></programme>`,
+				alias.id, start.Format("20060102150405"), start.Add(time.Minute).Format("20060102150405"))
+		}
+	}
+	guide.WriteString("</tv>")
+	fetcher := &fakeFetcher{docs: map[string][]byte{
+		testPlaylistURL: []byte(playlist),
+		testGuideURL:    []byte(guide.String()),
+	}}
+	window := sdk.ScheduleWindow{From: testWindow.From, To: testWindow.From.Add(7 * 24 * time.Hour)}
+	provider := newTestProvider(t, Config{PlaylistURL: testPlaylistURL, GuideURL: testGuideURL}, fetcher)
+	slots, err := provider.Schedule(context.Background(), window)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(slots) != sdk.MaxSlotsPerLiveSource {
+		t.Fatalf("got %d slots for one source, want %d", len(slots), sdk.MaxSlotsPerLiveSource)
+	}
+	for i, slot := range slots {
+		if want := window.From.Add(time.Duration(i) * time.Minute); !slot.Start.Equal(want) {
+			t.Fatalf("slot %d starts at %v, want %v", i, slot.Start, want)
+		}
+	}
+}
+
 // A programme with no stop ends where the next programme begins, including
 // when that next programme starts after the window: its slot must not vanish
 // just because the window ends before the next programme.

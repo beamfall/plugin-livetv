@@ -109,14 +109,35 @@ func TestParseTime(t *testing.T) {
 	for _, s := range []string{
 		"20261130183000 +0100", "20261130173000", "202611301730",
 		"202611301830 +0100", "20261130173000.0", " 20261130173000+0000 ",
+		"202611301830 BST", "20261130183000.0\tBST", "20261130173000 UTC",
 	} {
 		got, ok := ParseTime(s)
 		if !ok || !got.Equal(want) || got.Location() != time.UTC {
 			t.Errorf("ParseTime(%q) = %v %v", s, got, ok)
 		}
 	}
-	if _, ok := ParseTime("2026-11-30"); ok {
-		t.Error("ParseTime accepted an ISO date")
+	for _, s := range []string{
+		"2026-11-30", "202611301730 CST", "202611301730 XYZ", "202611301730 +0100 UTC",
+	} {
+		if _, ok := ParseTime(s); ok {
+			t.Errorf("ParseTime accepted %q", s)
+		}
+	}
+}
+
+func TestParseProgrammeWithNamedZone(t *testing.T) {
+	const guide = `<tv><programme channel="example" start="200007281733 BST" stop="20000728180000 BST"><title>Evening News</title></programme></tv>`
+	var programmes []Programme
+	if err := Parse(strings.NewReader(guide), Handler{Programme: func(p Programme) error {
+		programmes = append(programmes, p)
+		return nil
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Date(2000, 7, 28, 16, 33, 0, 0, time.UTC)
+	stop := time.Date(2000, 7, 28, 17, 0, 0, 0, time.UTC)
+	if len(programmes) != 1 || !programmes[0].Start.Equal(start) || !programmes[0].Stop.Equal(stop) {
+		t.Fatalf("programmes = %#v, want one programme from %v to %v", programmes, start, stop)
 	}
 }
 

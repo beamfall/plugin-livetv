@@ -222,7 +222,17 @@ var timeLayouts = []string{secondsWithZone, secondsInUTC, minutesWithZone, minut
 
 // ParseTime parses an XMLTV timestamp such as "20261130180000 +0100".
 func ParseTime(s string) (time.Time, bool) {
-	s = strings.ReplaceAll(strings.TrimSpace(s), " ", "")
+	s = strings.TrimSpace(s)
+	if zoneStart := strings.LastIndexAny(s, " \t\r\n"); zoneStart >= 0 {
+		// The XMLTV DTD explicitly defines BST as +0100. UTC has zero offset.
+		switch s[zoneStart+1:] {
+		case "BST":
+			s = strings.TrimSpace(s[:zoneStart]) + "+0100"
+		case "UTC":
+			s = strings.TrimSpace(s[:zoneStart]) + "+0000"
+		}
+	}
+	s = strings.ReplaceAll(s, " ", "")
 	// Choose the expected layout for ordinary guide times so valid timestamps
 	// do not allocate parse errors for the other layouts.
 	preferred := secondsWithZone

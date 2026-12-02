@@ -75,19 +75,34 @@ func NewProvider(cfg Config, f Fetcher) (*Provider, error) {
 // stream is what Resolve needs for one Live Source. It never leaves the
 // provider except as an sdk.LiveOrigin.
 type stream struct {
-	url       *url.URL
-	guideID   string
-	userAgent string
-	referrer  string
+	url          *url.URL
+	guideID      string
+	displayNames [2]string
+	userAgent    string
+	referrer     string
 }
 
 // lineup is one parsed playlist.
 type lineup struct {
-	sources    []sdk.LiveSource
-	streams    map[string]stream   // by locator
-	byGuideID  map[string][]string // guide id -> source keys
-	byName     map[string][]string // folded name -> source keys for fallback
-	guideHints []string
+	sources       []sdk.LiveSource
+	streams       map[string]stream   // by locator
+	byGuideID     map[string][]string // guide id -> source keys
+	guideHints    []string
+	nameIndexOnce sync.Once
+	byName        map[string][]string // folded name -> source keys for fallback
+}
+
+func (l *lineup) keysForDisplayName(name string) []string {
+	l.nameIndexOnce.Do(func() {
+		l.byName = make(map[string][]string)
+		for _, source := range l.sources {
+			names := l.streams[source.Key].displayNames
+			for _, displayName := range uniqueFolded(names[:]...) {
+				l.byName[displayName] = append(l.byName[displayName], source.Key)
+			}
+		}
+	})
+	return l.byName[name]
 }
 
 // Lineup fetches the playlist and returns its Live Sources.
@@ -121,7 +136,6 @@ func buildLineup(pl m3u.Playlist, cfg Config) *lineup {
 	l := &lineup{
 		streams:    map[string]stream{},
 		byGuideID:  map[string][]string{},
-		byName:     map[string][]string{},
 		guideHints: pl.GuideURLs,
 	}
 	type kept struct {
@@ -169,12 +183,12 @@ func buildLineup(pl m3u.Playlist, cfg Config) *lineup {
 			MaxTunes:   cfg.MaxTunes,
 		}
 		l.sources = append(l.sources, src)
-		l.streams[key] = stream{url: k.url, guideID: k.entry.GuideID, userAgent: k.entry.UserAgent, referrer: k.entry.Referrer}
+		l.streams[key] = stream{
+			url: k.url, guideID: k.entry.GuideID, displayNames: [2]string{k.entry.GuideName, k.entry.Title},
+			userAgent: k.entry.UserAgent, referrer: k.entry.Referrer,
+		}
 		if k.entry.GuideID != "" {
 			l.byGuideID[k.entry.GuideID] = append(l.byGuideID[k.entry.GuideID], key)
-		}
-		for _, name := range uniqueFolded(k.entry.GuideName, k.entry.Title) {
-			l.byName[name] = append(l.byName[name], key)
 		}
 	}
 	return l
@@ -385,7 +399,7 @@ func (g *guideCollector) channel(c xmltv.Channel) error {
 		g.exactGuideIDs[c.ID] = true
 	}
 	for _, name := range uniqueFolded(c.DisplayNames...) {
-		for _, key := range g.lineup.byName[name] {
+		for _, key := range g.lineup.keysForDisplayName(name) {
 			if !slices.Contains(g.nameKeys[c.ID], key) {
 				g.nameKeys[c.ID] = append(g.nameKeys[c.ID], key)
 			}

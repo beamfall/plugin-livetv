@@ -126,6 +126,7 @@ func buildLineup(pl m3u.Playlist, cfg Config) *lineup {
 	type kept struct {
 		entry    m3u.Entry
 		identity string
+		url      *url.URL
 	}
 	var entries []kept
 	numbered := false
@@ -136,14 +137,15 @@ func buildLineup(pl m3u.Playlist, cfg Config) *lineup {
 		if len(cfg.Groups) > 0 && !slices.ContainsFunc(cfg.Groups, func(g string) bool { return strings.EqualFold(g, e.Group) }) {
 			continue
 		}
-		if streamURL(e.URL) == nil {
+		origin := streamURL(e.URL)
+		if origin == nil {
 			continue
 		}
 		identity := cmp.Or(e.GuideID, e.GuideName, e.Title)
 		if identity == "" {
 			continue
 		}
-		entries = append(entries, kept{e, identity})
+		entries = append(entries, kept{entry: e, identity: identity, url: origin})
 		numbered = numbered || e.Number != ""
 	}
 	seen := map[string]int{}
@@ -166,7 +168,7 @@ func buildLineup(pl m3u.Playlist, cfg Config) *lineup {
 			MaxTunes:   cfg.MaxTunes,
 		}
 		l.sources = append(l.sources, src)
-		l.streams[key] = stream{url: streamURL(k.entry.URL), userAgent: k.entry.UserAgent, referrer: k.entry.Referrer}
+		l.streams[key] = stream{url: k.url, userAgent: k.entry.UserAgent, referrer: k.entry.Referrer}
 		if k.entry.GuideID != "" {
 			l.byGuideID[k.entry.GuideID] = append(l.byGuideID[k.entry.GuideID], key)
 			continue

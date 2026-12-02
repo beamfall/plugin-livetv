@@ -55,6 +55,23 @@ func TestLineupFromPlaylist(t *testing.T) {
 	}
 }
 
+func BenchmarkBuildLineup(b *testing.B) {
+	playlist := m3u.Playlist{Entries: make([]m3u.Entry, sdk.MaxLineupSources)}
+	for i := range playlist.Entries {
+		playlist.Entries[i] = m3u.Entry{
+			GuideID: fmt.Sprintf("channel-%d", i),
+			Title:   fmt.Sprintf("Channel %d", i),
+			URL:     fmt.Sprintf("https://stream.example.test/channel/%d?format=ts", i),
+		}
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		if got := buildLineup(playlist, Config{}); len(got.sources) != len(playlist.Entries) {
+			b.Fatalf("got %d channels, want %d", len(got.sources), len(playlist.Entries))
+		}
+	}
+}
+
 func TestLineupGroupFilter(t *testing.T) {
 	p := newTestProvider(t, Config{PlaylistURL: testPlaylistURL, Groups: []string{"news"}}, fixtureFetcher(t))
 	got, err := p.Lineup(context.Background())

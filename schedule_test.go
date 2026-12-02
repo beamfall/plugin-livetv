@@ -261,6 +261,25 @@ func TestScheduleErrors(t *testing.T) {
 	}
 }
 
+func TestScheduleRedactsGuideParserErrors(t *testing.T) {
+	const privateMetadata = "private-feed-metadata"
+	f := fixtureFetcher(t)
+	f.docs[testGuideURL] = []byte(`<?xml version="1.0" encoding="` + privateMetadata + `"?><tv/>`)
+
+	slots, err := newTestProvider(t, secretConfig(), f).Schedule(context.Background(), testWindow)
+	if slots != nil || err == nil {
+		t.Fatalf("Schedule returned %d slots and error %v, want a guide error", len(slots), err)
+	}
+	for _, format := range []string{"%s", "%q", "%v", "%+v", "%#v"} {
+		if rendered := fmt.Sprintf(format, err); strings.Contains(rendered, privateMetadata) {
+			t.Errorf("Schedule includes raw guide metadata in an error formatted with %s", format)
+		}
+	}
+	if errors.Unwrap(err) == nil {
+		t.Fatal("Schedule discarded the parser error")
+	}
+}
+
 func TestScheduleDecodedGuideCap(t *testing.T) {
 	old := guideDecodedLimit
 	guideDecodedLimit = 64

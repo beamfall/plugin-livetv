@@ -332,7 +332,7 @@ func (p *Provider) Schedule(ctx context.Context, window sdk.ScheduleWindow) ([]s
 		if errors.Is(err, errTooLarge) {
 			return nil, &fetchError{document: "guide", cause: err}
 		}
-		return nil, fmt.Errorf("livetv: reading the guide: %w", err)
+		return nil, &guideReadError{cause: err}
 	}
 	return g.slots(), nil
 }
@@ -346,6 +346,15 @@ func firstValid(urls []string) string {
 	return ""
 }
 
+// guideReadError keeps decoder diagnostics, which can quote upstream data,
+// out of ordinary error formatting.
+type guideReadError struct {
+	cause error
+}
+
+func (e *guideReadError) Error() string { return "livetv: reading the guide failed" }
+func (e *guideReadError) Unwrap() error { return e.cause }
+
 // guideReader returns a reader over the guide, decompressing gzip within
 // MaxGuideDecodedBytes.
 func guideReader(data []byte) (io.Reader, error) {
@@ -354,7 +363,7 @@ func guideReader(data []byte) (io.Reader, error) {
 	}
 	zr, err := gzip.NewReader(bytes.NewReader(data))
 	if err != nil {
-		return nil, fmt.Errorf("livetv: reading the guide: %w", err)
+		return nil, &guideReadError{cause: err}
 	}
 	return &cappedReader{r: zr, left: guideDecodedLimit}, nil
 }

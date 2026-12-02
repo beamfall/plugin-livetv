@@ -141,6 +141,27 @@ func TestScheduleDoesNotExtendEarlierProgrammesPastTheirSuccessor(t *testing.T) 
 	}
 }
 
+func TestScheduleIncludesAnImplicitSlotStartingBeforeTheWindow(t *testing.T) {
+	f := fixtureFetcher(t)
+	f.docs[testGuideURL] = []byte(`<tv>
+		<programme channel="news.example" start="20261201120000"><title>After window</title></programme>
+		<programme channel="news.example" start="20261201073000"><title>Crosses window start</title></programme>
+	</tv>`)
+	p := newTestProvider(t, secretConfig(), f)
+	got, err := p.Schedule(context.Background(), testWindow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("Schedule returned %d slots, want one per News source", len(got))
+	}
+	for _, slot := range got {
+		if slot.Title != "Crosses window start" || !slot.Start.Equal(at(7, 30)) || !slot.End.Equal(testWindow.To) {
+			t.Fatalf("Schedule returned unexpected slot: %+v", slot)
+		}
+	}
+}
+
 func TestScheduleErrors(t *testing.T) {
 	ctx := context.Background()
 	p := newTestProvider(t, secretConfig(), fixtureFetcher(t))

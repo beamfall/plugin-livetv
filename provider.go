@@ -18,6 +18,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/beamfall/plugin-livetv/m3u"
 	"github.com/beamfall/plugin-livetv/xmltv"
@@ -205,11 +206,19 @@ func sourceKey(identity string) string {
 func uniqueFolded(names ...string) []string {
 	var out []string
 	for _, n := range names {
-		if f := strings.ToLower(strings.TrimSpace(n)); f != "" && !slices.Contains(out, f) {
+		if f := strings.Map(foldRune, strings.TrimSpace(n)); f != "" && !slices.Contains(out, f) {
 			out = append(out, f)
 		}
 	}
 	return out
+}
+
+func foldRune(r rune) rune {
+	first := r
+	for next := unicode.SimpleFold(r); next != r; next = unicode.SimpleFold(next) {
+		first = min(first, next)
+	}
+	return first
 }
 
 // streamURL parses an absolute http or https address with a host, or

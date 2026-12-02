@@ -116,6 +116,24 @@ func TestScheduleFallsBackToDisplayNameOnlyWhenGuideIDIsMissing(t *testing.T) {
 	}
 }
 
+func TestScheduleMatchesUnicodeCaseFoldedDisplayNames(t *testing.T) {
+	playlist := "#EXTM3U\n#EXTINF:-1 tvg-id=\"old\" tvg-name=\"ΚΟΣΜΟΣ\",Viewer title\nhttps://stream.example.test/live\n"
+	guide := `<tv><channel id="new"><display-name>κοσμος</display-name></channel>
+		<programme channel="new" start="20261201090000" stop="20261201100000"><title>News</title></programme></tv>`
+	f := &fakeFetcher{docs: map[string][]byte{
+		testPlaylistURL: []byte(playlist),
+		testGuideURL:    []byte(guide),
+	}}
+	p := newTestProvider(t, Config{PlaylistURL: testPlaylistURL, GuideURL: testGuideURL}, f)
+	got, err := p.Schedule(context.Background(), testWindow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].SourceKey != sourceKey("old") {
+		t.Fatalf("Schedule = %+v, want the case-folded match", got)
+	}
+}
+
 func slicesIndex(slots []sdk.ScheduleSlot, key, title string) int {
 	for i, s := range slots {
 		if s.SourceKey == key && s.Title == title {

@@ -339,7 +339,9 @@ func TestScheduleCapsSlotsAcrossGuideAliasesForTheSameSource(t *testing.T) {
 	var guide strings.Builder
 	guide.WriteString(`<tv>
 		<channel id="later"><display-name>One Source</display-name></channel>
-		<channel id="earlier"><display-name>One Source</display-name></channel>`)
+		<channel id="earlier"><display-name>One Source</display-name></channel>
+		<channel id="no-stop"><display-name>One Source</display-name></channel>
+		<programme channel="no-stop" start="20261201080000"><title>Missing stop</title></programme>`)
 	for _, alias := range []struct {
 		id    string
 		first int

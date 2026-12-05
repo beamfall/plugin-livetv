@@ -36,6 +36,32 @@ const (
 	// maxProgrammesPerChannel caps the programmes held per guide channel
 	// while a guide is read, before the window and slot caps apply.
 	maxProgrammesPerChannel = 4 * sdk.MaxSlotsPerLiveSource
+	// maxRelevantGuideChannels bounds exact and display-name aliases retained
+	// for the current lineup. Four aliases per maximum-size lineup leaves room
+	// for regional guide variants without making attacker-chosen IDs unbounded.
+	maxRelevantGuideChannels = 4 * sdk.MaxLineupSources
+	// maxRelevantGuideAssociations separately bounds display-name alias fan-out.
+	// One guide identity can otherwise retain every lineup key, multiplying the
+	// channel limit into hundreds of millions of string references.
+	maxRelevantGuideAssociations = 8 * sdk.MaxLineupSources
+	// maxRetainedGuideProgrammes bounds aggregate programme state before aliases
+	// are merged into per-source slots.
+	maxRetainedGuideProgrammes = 250_000
+	// maxScheduleSlots bounds aggregate output and the one cached result. The
+	// SDK also applies its smaller per-source slot cap.
+	maxScheduleSlots = 250_000
+	// maxConcurrentScheduleWork bounds different windows. Identical work is
+	// coalesced before it consumes another token.
+	maxConcurrentScheduleWork = 4
+	defaultScheduleCacheTTL   = 30 * time.Second
+)
+
+// Tests lower the aggregate limits without constructing huge guides.
+var (
+	relevantGuideChannelLimit     = maxRelevantGuideChannels
+	relevantGuideAssociationLimit = maxRelevantGuideAssociations
+	retainedGuideProgrammeLimit   = maxRetainedGuideProgrammes
+	scheduleSlotLimit             = maxScheduleSlots
 )
 
 // Provider is the sdk.LiveSourceProvider for one live Library: an M3U
@@ -45,8 +71,35 @@ type Provider struct {
 	cfg   Config
 	fetch Fetcher
 
-	mu      sync.Mutex
-	current *lineup
+	mu                 sync.Mutex
+	current            *lineup
+	lineupGeneration   uint64
+	scheduleCache      *scheduleCacheEntry
+	scheduleInflight   map[scheduleKey]*scheduleCall
+	scheduleWorkTokens chan struct{}
+	scheduleCacheTTL   time.Duration
+	now                func() time.Time
+}
+
+type scheduleKey struct {
+	generation uint64
+	from       time.Time
+	to         time.Time
+}
+
+type scheduleCacheEntry struct {
+	key     scheduleKey
+	expires time.Time
+	slots   []sdk.ScheduleSlot
+}
+
+type scheduleCall struct {
+	done     chan struct{}
+	cancel   context.CancelFunc
+	waiters  int
+	finished bool
+	slots    []sdk.ScheduleSlot
+	err      error
 }
 
 var _ sdk.LiveSourceProvider = (*Provider)(nil)
@@ -70,7 +123,13 @@ func NewProvider(cfg Config, f Fetcher) (*Provider, error) {
 	cfg.PlaylistHeaders = maps.Clone(cfg.PlaylistHeaders)
 	cfg.GuideHeaders = maps.Clone(cfg.GuideHeaders)
 	cfg.Groups = slices.Clone(cfg.Groups)
-	return &Provider{cfg: cfg, fetch: f}, nil
+	return &Provider{
+		cfg: cfg, fetch: f,
+		scheduleInflight:   make(map[scheduleKey]*scheduleCall),
+		scheduleWorkTokens: make(chan struct{}, maxConcurrentScheduleWork),
+		scheduleCacheTTL:   defaultScheduleCacheTTL,
+		now:                time.Now,
+	}, nil
 }
 
 // stream is what Resolve needs for one Live Source. It never leaves the
@@ -123,14 +182,16 @@ func (p *Provider) refresh(ctx context.Context) (*lineup, error) {
 	l := buildLineup(m3u.Parse(data), p.cfg)
 	p.mu.Lock()
 	p.current = l
+	p.lineupGeneration++
+	p.scheduleCache = nil
 	p.mu.Unlock()
 	return l, nil
 }
 
-func (p *Provider) cached() *lineup {
+func (p *Provider) cached() (*lineup, uint64) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return p.current
+	return p.current, p.lineupGeneration
 }
 
 func buildLineup(pl m3u.Playlist, cfg Config) *lineup {
@@ -244,7 +305,7 @@ func artworkRef(raw string) string {
 // Resolve returns the origin for a locator from the current lineup,
 // refetching the playlist once when the locator is unknown.
 func (p *Provider) Resolve(ctx context.Context, locator string) (sdk.LiveOrigin, error) {
-	l := p.cached()
+	l, _ := p.cached()
 	var s stream
 	ok := false
 	if l != nil {
@@ -297,13 +358,138 @@ func (p *Provider) Schedule(ctx context.Context, window sdk.ScheduleWindow) ([]s
 	if err := window.Validate(); err != nil {
 		return nil, err
 	}
-	l := p.cached()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	l, generation := p.cached()
 	if l == nil {
-		var err error
-		if l, err = p.refresh(ctx); err != nil {
+		if _, err := p.refresh(ctx); err != nil {
 			return nil, err
 		}
+		l, generation = p.cached()
 	}
+	key := scheduleKey{generation: generation, from: window.From.UTC(), to: window.To.UTC()}
+	return p.sharedSchedule(ctx, key, l, window)
+}
+
+func (p *Provider) sharedSchedule(
+	ctx context.Context,
+	key scheduleKey,
+	l *lineup,
+	window sdk.ScheduleWindow,
+) ([]sdk.ScheduleSlot, error) {
+	slots, cached, call, workContext := p.beginSchedule(ctx, key)
+	if cached {
+		return slots, nil
+	}
+	if workContext == nil {
+		return p.waitSchedule(ctx, key, call)
+	}
+
+	select {
+	case p.scheduleWorkTokens <- struct{}{}:
+	case <-ctx.Done():
+		p.abandonSchedule(key, call)
+		return nil, ctx.Err()
+	}
+
+	go p.runSchedule(workContext, key, call, l, window)
+	return p.waitSchedule(ctx, key, call)
+}
+
+func (p *Provider) beginSchedule(
+	ctx context.Context,
+	key scheduleKey,
+) ([]sdk.ScheduleSlot, bool, *scheduleCall, context.Context) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if slots, ok := p.cachedScheduleLocked(key); ok {
+		return slots, true, nil, nil
+	}
+	if call := p.scheduleInflight[key]; call != nil {
+		call.waiters++
+		return nil, false, call, nil
+	}
+	workContext, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	call := &scheduleCall{done: make(chan struct{}), cancel: cancel, waiters: 1}
+	p.scheduleInflight[key] = call
+	return nil, false, call, workContext
+}
+
+func (p *Provider) cachedScheduleLocked(key scheduleKey) ([]sdk.ScheduleSlot, bool) {
+	if p.scheduleCache == nil || p.scheduleCache.key != key {
+		return nil, false
+	}
+	if !p.now().Before(p.scheduleCache.expires) {
+		p.scheduleCache = nil
+		return nil, false
+	}
+	return cloneScheduleSlots(p.scheduleCache.slots), true
+}
+
+func (p *Provider) runSchedule(
+	ctx context.Context,
+	key scheduleKey,
+	call *scheduleCall,
+	l *lineup,
+	window sdk.ScheduleWindow,
+) {
+	defer func() { <-p.scheduleWorkTokens }()
+	slots, err := p.loadSchedule(ctx, l, window)
+	call.cancel()
+
+	p.mu.Lock()
+	call.slots, call.err, call.finished = slots, err, true
+	active := p.scheduleInflight[key] == call
+	if active {
+		delete(p.scheduleInflight, key)
+	}
+	if active && err == nil && p.lineupGeneration == key.generation {
+		p.scheduleCache = &scheduleCacheEntry{
+			key: key, expires: p.now().Add(p.scheduleCacheTTL), slots: slots,
+		}
+	}
+	close(call.done)
+	p.mu.Unlock()
+}
+
+func (p *Provider) waitSchedule(ctx context.Context, key scheduleKey, call *scheduleCall) ([]sdk.ScheduleSlot, error) {
+	select {
+	case <-call.done:
+		return cloneScheduleSlots(call.slots), call.err
+	default:
+	}
+	select {
+	case <-call.done:
+		return cloneScheduleSlots(call.slots), call.err
+	case <-ctx.Done():
+		p.abandonSchedule(key, call)
+		return nil, ctx.Err()
+	}
+}
+
+func (p *Provider) abandonSchedule(key scheduleKey, call *scheduleCall) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if call.finished || p.scheduleInflight[key] != call {
+		return
+	}
+	call.waiters--
+	if call.waiters == 0 {
+		delete(p.scheduleInflight, key)
+		call.cancel()
+	}
+}
+
+func cloneScheduleSlots(slots []sdk.ScheduleSlot) []sdk.ScheduleSlot {
+	cloned := slices.Clone(slots)
+	for i := range cloned {
+		cloned[i].Tags = slices.Clone(cloned[i].Tags)
+	}
+	return cloned
+}
+
+func (p *Provider) loadSchedule(ctx context.Context, l *lineup, window sdk.ScheduleWindow) ([]sdk.ScheduleSlot, error) {
 	guideURL, headers := p.cfg.GuideURL, p.cfg.GuideHeaders
 	if guideURL == "" {
 		guideURL, headers = firstValid(l.guideHints), nil
@@ -323,7 +509,7 @@ func (p *Provider) Schedule(ctx context.Context, window sdk.ScheduleWindow) ([]s
 		ctx: ctx, lineup: l, window: window,
 		nameKeys: map[string][]string{}, programmes: map[string][]xmltv.Programme{},
 		before: map[string]xmltv.Programme{}, after: map[string]time.Time{},
-		exactGuideIDs: map[string]bool{},
+		exactGuideIDs: map[string]bool{}, relevant: map[string]bool{},
 	}
 	if err := xmltv.Parse(r, xmltv.Handler{Channel: g.channel, Programme: g.programme}); err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
@@ -332,9 +518,12 @@ func (p *Provider) Schedule(ctx context.Context, window sdk.ScheduleWindow) ([]s
 		if errors.Is(err, errTooLarge) {
 			return nil, &fetchError{document: "guide", cause: err}
 		}
+		if errors.Is(err, errGuideResourceLimit) {
+			return nil, errGuideResourceLimit
+		}
 		return nil, &guideReadError{cause: err}
 	}
-	return g.slots(), nil
+	return g.slots()
 }
 
 func firstValid(urls []string) string {
@@ -354,6 +543,8 @@ type guideReadError struct {
 
 func (e *guideReadError) Error() string { return "livetv: reading the guide failed" }
 func (e *guideReadError) Unwrap() error { return e.cause }
+
+var errGuideResourceLimit = errors.New("livetv: guide exceeds resource limits")
 
 // guideReader returns a reader over the guide, decompressing gzip within
 // MaxGuideDecodedBytes.
@@ -410,19 +601,56 @@ type guideCollector struct {
 	// channel: it ends an in-window programme that has no stop and no later
 	// programme inside the window.
 	after map[string]time.Time
+	// relevant records every exact or display-name-matched guide channel so
+	// attacker-chosen aliases cannot grow the maps independently of the lineup.
+	relevant             map[string]bool
+	retainedAssociations int
+	retainedProgrammes   int
 }
 
 func (g *guideCollector) channel(c xmltv.Channel) error {
 	if len(g.lineup.byGuideID[c.ID]) > 0 {
+		if err := g.markRelevant(c.ID); err != nil {
+			return err
+		}
 		g.exactGuideIDs[c.ID] = true
 	}
 	for _, name := range uniqueFolded(c.DisplayNames...) {
-		for _, key := range g.lineup.keysForDisplayName(name) {
+		keys := g.lineup.keysForDisplayName(name)
+		if len(keys) > 0 {
+			if err := g.markRelevant(c.ID); err != nil {
+				return err
+			}
+		}
+		for _, key := range keys {
 			if !slices.Contains(g.nameKeys[c.ID], key) {
+				if g.retainedAssociations >= relevantGuideAssociationLimit {
+					return errGuideResourceLimit
+				}
 				g.nameKeys[c.ID] = append(g.nameKeys[c.ID], key)
+				g.retainedAssociations++
 			}
 		}
 	}
+	return nil
+}
+
+func (g *guideCollector) markRelevant(channelID string) error {
+	if g.relevant[channelID] {
+		return nil
+	}
+	if len(g.relevant) >= relevantGuideChannelLimit {
+		return errGuideResourceLimit
+	}
+	g.relevant[channelID] = true
+	return nil
+}
+
+func (g *guideCollector) retainProgramme() error {
+	if g.retainedProgrammes >= retainedGuideProgrammeLimit {
+		return errGuideResourceLimit
+	}
+	g.retainedProgrammes++
 	return nil
 }
 
@@ -446,6 +674,9 @@ func (g *guideCollector) programme(p xmltv.Programme) error {
 	} else if len(g.nameKeys[p.Channel]) == 0 {
 		return nil
 	}
+	if err := g.markRelevant(p.Channel); err != nil {
+		return err
+	}
 	if !p.Start.Before(g.window.To) {
 		if first, ok := g.after[p.Channel]; !ok || p.Start.Before(first) {
 			g.after[p.Channel] = p.Start
@@ -453,8 +684,19 @@ func (g *guideCollector) programme(p xmltv.Programme) error {
 		return nil
 	}
 	if p.Start.Before(g.window.From) {
-		if latest, ok := g.before[p.Channel]; !ok || !p.Start.Before(latest.Start) {
-			g.before[p.Channel] = p
+		// Keep the latest no-stop predecessor, or the latest finished
+		// predecessor that proves an earlier no-stop programme ended before the
+		// window. An explicit programme overlapping the window is retained below
+		// and supplies the same successor boundary after sorting.
+		if p.Stop.IsZero() || !p.Stop.After(g.window.From) {
+			if latest, ok := g.before[p.Channel]; !ok {
+				if err := g.retainProgramme(); err != nil {
+					return err
+				}
+				g.before[p.Channel] = p
+			} else if !p.Start.Before(latest.Start) {
+				g.before[p.Channel] = p
+			}
 		}
 		if p.Stop.IsZero() {
 			return nil
@@ -466,17 +708,21 @@ func (g *guideCollector) programme(p xmltv.Programme) error {
 	if len(g.programmes[p.Channel]) >= maxProgrammesPerChannel {
 		return nil
 	}
+	if err := g.retainProgramme(); err != nil {
+		return err
+	}
 	g.programmes[p.Channel] = append(g.programmes[p.Channel], p)
 	return nil
 }
 
-func (g *guideCollector) slots() []sdk.ScheduleSlot {
+func (g *guideCollector) slots() ([]sdk.ScheduleSlot, error) {
 	for channelID, programme := range g.before {
 		if programme.Stop.IsZero() {
 			g.programmes[channelID] = append(g.programmes[channelID], programme)
 		}
 	}
 	bySource := make(map[string][]xmltv.Programme)
+	totalSourceProgrammes := 0
 	for _, channelID := range slices.Sorted(maps.Keys(g.programmes)) {
 		programmes := g.programmes[channelID]
 		slices.SortStableFunc(programmes, func(a, b xmltv.Programme) int { return a.Start.Compare(b.Start) })
@@ -502,7 +748,13 @@ func (g *guideCollector) slots() []sdk.ScheduleSlot {
 		}
 		slices.SortStableFunc(kept, compareGuideProgrammes)
 		for _, key := range g.keys(channelID) {
-			bySource[key] = mergeGuideProgrammes(bySource[key], kept)
+			current := bySource[key]
+			added := min(len(current)+len(kept), sdk.MaxSlotsPerLiveSource) - len(current)
+			if totalSourceProgrammes+added > scheduleSlotLimit {
+				return nil, errGuideResourceLimit
+			}
+			bySource[key] = mergeGuideProgrammes(current, kept)
+			totalSourceProgrammes += added
 		}
 	}
 	var out []sdk.ScheduleSlot
@@ -521,7 +773,7 @@ func (g *guideCollector) slots() []sdk.ScheduleSlot {
 			})
 		}
 	}
-	return out
+	return out, nil
 }
 
 func compareGuideProgrammes(a, b xmltv.Programme) int {

@@ -127,10 +127,11 @@ type boundedTextBuilder struct {
 	value   []byte
 	pending []byte
 	started bool
+	full    bool
 }
 
 func (b *boundedTextBuilder) add(data []byte) {
-	for len(data) > 0 && len(b.value) < maxFieldBytes {
+	for len(data) > 0 && !b.full {
 		r, size := utf8.DecodeRune(data)
 		data = data[size:]
 		if unicode.IsSpace(r) {
@@ -140,13 +141,14 @@ func (b *boundedTextBuilder) add(data []byte) {
 			continue
 		}
 		b.started = true
-		if len(b.value)+len(b.pending) <= maxFieldBytes {
-			b.value = append(b.value, b.pending...)
+		if len(b.value)+len(b.pending)+size > maxFieldBytes {
+			b.full = true
+			b.pending = b.pending[:0]
+			return
 		}
+		b.value = append(b.value, b.pending...)
 		b.pending = b.pending[:0]
-		if len(b.value)+size <= maxFieldBytes {
-			b.value = utf8.AppendRune(b.value, r)
-		}
+		b.value = utf8.AppendRune(b.value, r)
 	}
 }
 

@@ -386,14 +386,7 @@ func (p *Provider) sharedSchedule(
 		return p.waitSchedule(ctx, key, call)
 	}
 
-	select {
-	case p.scheduleWorkTokens <- struct{}{}:
-	case <-ctx.Done():
-		p.abandonSchedule(key, call)
-		return nil, ctx.Err()
-	}
-
-	go p.runSchedule(workContext, key, call, l, window)
+	go p.runScheduleWhenReady(workContext, key, call, l, window)
 	return p.waitSchedule(ctx, key, call)
 }
 
@@ -414,6 +407,24 @@ func (p *Provider) beginSchedule(
 	call := &scheduleCall{done: make(chan struct{}), cancel: cancel, waiters: 1}
 	p.scheduleInflight[key] = call
 	return nil, false, call, workContext
+}
+
+func (p *Provider) runScheduleWhenReady(
+	ctx context.Context,
+	key scheduleKey,
+	call *scheduleCall,
+	l *lineup,
+	window sdk.ScheduleWindow,
+) {
+	select {
+	case p.scheduleWorkTokens <- struct{}{}:
+		p.runSchedule(ctx, key, call, l, window)
+	case <-ctx.Done():
+		p.mu.Lock()
+		call.err, call.finished = ctx.Err(), true
+		close(call.done)
+		p.mu.Unlock()
+	}
 }
 
 func (p *Provider) cachedScheduleLocked(key scheduleKey) ([]sdk.ScheduleSlot, bool) {
@@ -512,9 +523,6 @@ func (p *Provider) loadSchedule(ctx context.Context, l *lineup, window sdk.Sched
 		exactGuideIDs: map[string]bool{}, relevant: map[string]bool{},
 	}
 	if err := xmltv.Parse(r, xmltv.Handler{Channel: g.channel, Programme: g.programme}); err != nil {
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return nil, ctxErr
-		}
 		if errors.Is(err, errTooLarge) {
 			return nil, &fetchError{document: "guide", cause: err}
 		}

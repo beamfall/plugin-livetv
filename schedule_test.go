@@ -556,13 +556,6 @@ func TestScheduleInternalCancellationPaths(t *testing.T) {
 	call.finished = true
 	p.abandonSchedule(key, call)
 
-	ctx, cancelLoad := context.WithCancel(context.Background())
-	cancelLoad()
-	p.cfg.GuideURL = testGuideURL
-	p.fetch = &fakeFetcher{docs: map[string][]byte{testGuideURL: []byte(`<tv><programme`)}}
-	if _, err := p.loadSchedule(ctx, &lineup{}, testWindow); !errors.Is(err, context.Canceled) {
-		t.Fatalf("cancelled loadSchedule error = %v", err)
-	}
 }
 
 func TestScheduleBoundsAggregateOutputAcrossDuplicateSources(t *testing.T) {
@@ -658,6 +651,25 @@ func waitForScheduleWaiters(t *testing.T, p *Provider, want int) {
 		time.Sleep(time.Millisecond)
 	}
 	t.Fatalf("schedule waiters did not reach %d", want)
+}
+
+func waitForScheduleKeyWaiters(t *testing.T, p *Provider, key scheduleKey, want int) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		p.mu.Lock()
+		call := p.scheduleInflight[key]
+		got := 0
+		if call != nil {
+			got = call.waiters
+		}
+		p.mu.Unlock()
+		if got == want {
+			return
+		}
+		time.Sleep(time.Millisecond)
+	}
+	t.Fatalf("schedule waiters for %+v did not reach %d", key, want)
 }
 
 func waitForScheduleIdle(t *testing.T, p *Provider) {
@@ -790,28 +802,54 @@ func TestScheduleBoundsDistinctWorkAndCancelsWhileWaitingForAToken(t *testing.T)
 	}
 	waitForGuideCalls(t, f, maxConcurrentScheduleWork)
 
-	ctx, cancel := context.WithCancel(context.Background())
-	blocked := make(chan error, 1)
+	soleWindow := sdk.ScheduleWindow{From: testWindow.From.Add(2 * time.Hour), To: testWindow.To.Add(2 * time.Hour)}
+	soleKey := scheduleKey{generation: p.lineupGeneration, from: soleWindow.From, to: soleWindow.To}
+	soleContext, cancelSole := context.WithCancel(context.Background())
+	soleBlocked := make(chan error, 1)
 	go func() {
-		window := sdk.ScheduleWindow{From: testWindow.From.Add(time.Hour), To: testWindow.To.Add(time.Hour)}
-		_, err := p.Schedule(ctx, window)
-		blocked <- err
+		_, err := p.Schedule(soleContext, soleWindow)
+		soleBlocked <- err
 	}()
-	time.Sleep(10 * time.Millisecond)
+	waitForScheduleKeyWaiters(t, p, soleKey, 1)
+	cancelSole()
+	if err := <-soleBlocked; !errors.Is(err, context.Canceled) {
+		t.Fatalf("sole blocked Schedule error = %v, want context.Canceled", err)
+	}
+	waitForScheduleKeyWaiters(t, p, soleKey, 0)
+
+	blockedWindow := sdk.ScheduleWindow{From: testWindow.From.Add(time.Hour), To: testWindow.To.Add(time.Hour)}
+	blockedKey := scheduleKey{generation: p.lineupGeneration, from: blockedWindow.From, to: blockedWindow.To}
+	ctx, cancel := context.WithCancel(context.Background())
+	firstBlocked := make(chan error, 1)
+	go func() {
+		_, err := p.Schedule(ctx, blockedWindow)
+		firstBlocked <- err
+	}()
+	waitForScheduleKeyWaiters(t, p, blockedKey, 1)
+	secondBlocked := make(chan error, 1)
+	go func() {
+		_, err := p.Schedule(context.Background(), blockedWindow)
+		secondBlocked <- err
+	}()
+	waitForScheduleKeyWaiters(t, p, blockedKey, 2)
 	if got := f.calls(); got != maxConcurrentScheduleWork {
 		t.Fatalf("guide fetches = %d while tokens are occupied, want %d", got, maxConcurrentScheduleWork)
 	}
 	cancel()
-	if err := <-blocked; !errors.Is(err, context.Canceled) {
+	if err := <-firstBlocked; !errors.Is(err, context.Canceled) {
 		t.Fatalf("blocked Schedule error = %v, want context.Canceled", err)
 	}
 
 	close(f.release)
+	if err := <-secondBlocked; err != nil {
+		t.Fatalf("joined waiter did not finish after the creator cancelled: %v", err)
+	}
 	for range maxConcurrentScheduleWork {
 		if err := <-errs; err != nil {
 			t.Fatal(err)
 		}
 	}
+	waitForScheduleIdle(t, p)
 }
 
 func TestScheduleCacheExpiresAndLineupRefreshInvalidatesIt(t *testing.T) {

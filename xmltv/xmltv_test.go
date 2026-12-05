@@ -263,6 +263,14 @@ func TestBoundedTextPreservesInternalWhitespaceAndDropsTrailingWhitespace(t *tes
 	if got.Title != "Alpha\t β" {
 		t.Fatalf("title = %q, want trimmed text with internal whitespace", got.Title)
 	}
+	boundary := strings.Repeat("a", maxFieldBytes-2) + " éignored"
+	doc = `<tv><programme start="20260101000000" channel="a"><title>` + boundary + `</title></programme></tv>`
+	if err := Parse(strings.NewReader(doc), Handler{Programme: func(value Programme) error { got = value; return nil }}); err != nil {
+		t.Fatal(err)
+	}
+	if got.Title != strings.Repeat("a", maxFieldBytes-2) || strings.HasSuffix(got.Title, " ") {
+		t.Fatalf("boundary title retained %d bytes with trailing whitespace: %q", len(got.Title), got.Title[len(got.Title)-4:])
+	}
 }
 
 func TestLongXMLTokensAreChunkedWithoutChangingMetadata(t *testing.T) {

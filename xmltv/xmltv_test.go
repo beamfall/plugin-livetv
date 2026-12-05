@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 func parseFixture(t *testing.T) ([]Channel, []Programme) {
@@ -200,6 +201,8 @@ func TestMalformedListMetadata(t *testing.T) {
 		`<tv><programme start="20260101000000" channel="a"><rating><value>broken</rating></programme></tv>`,
 		`<tv><channel id="a">` + strings.Repeat(`<display-name>Name</display-name>`, maxListItems) +
 			`<display-name>broken</channel></tv>`,
+		`<tv><programme start="20260101000000" channel="a"><title>kept</title><title>broken</programme></tv>`,
+		`<tv><programme start="20260101000000" channel="a"><icon src="kept"/><icon>broken</programme></tv>`,
 	} {
 		err := Parse(strings.NewReader(input), Handler{
 			Channel:   func(Channel) error { t.Error("emitted malformed channel"); return nil },
@@ -208,6 +211,98 @@ func TestMalformedListMetadata(t *testing.T) {
 		if err == nil {
 			t.Errorf("parsed malformed list metadata in %q", input)
 		}
+	}
+}
+
+func TestMalformedNestedScalarMetadata(t *testing.T) {
+	input := `<tv><programme start="20260101000000" channel="a"><title><b></title></programme></tv>`
+	if err := Parse(strings.NewReader(input), Handler{Programme: func(Programme) error {
+		t.Error("emitted malformed programme")
+		return nil
+	}}); err == nil {
+		t.Fatal("parsed malformed nested scalar metadata")
+	}
+}
+
+func TestScalarMetadataIsByteBoundedWhileTheDocumentIsValidated(t *testing.T) {
+	huge := "  " + strings.Repeat("é", maxFieldBytes) + " tail  "
+	doc := `<tv><channel id="a"><icon src="first"/><icon src="ignored"/></channel>` +
+		`<programme start="20260101000000" channel="a">` +
+		`<title>` + huge + `</title><title>ignored</title>` +
+		`<sub-title>` + huge + `</sub-title><desc>` + huge + `</desc>` +
+		`<icon src="first"/><icon src="ignored"/></programme></tv>`
+	var channel Channel
+	var programme Programme
+	if err := Parse(strings.NewReader(doc), Handler{
+		Channel:   func(value Channel) error { channel = value; return nil },
+		Programme: func(value Programme) error { programme = value; return nil },
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for name, value := range map[string]string{
+		"title": programme.Title, "subtitle": programme.SubTitle, "description": programme.Desc,
+	} {
+		if len(value) > maxFieldBytes || !utf8.ValidString(value) || !strings.HasPrefix(value, "é") {
+			t.Errorf("%s retained %d invalid or untrimmed bytes", name, len(value))
+		}
+	}
+	if channel.Icon != "first" || programme.Icon != "first" || programme.Title == "ignored" {
+		t.Fatalf("first scalar values were not retained: channel=%+v programme=%+v", channel, programme)
+	}
+}
+
+func TestBoundedTextPreservesInternalWhitespaceAndDropsTrailingWhitespace(t *testing.T) {
+	if got := clip("  short value  "); got != "short value" {
+		t.Fatalf("clip = %q", got)
+	}
+	doc := "<tv><programme start=\"20260101000000\" channel=\"a\"><title>  Alpha\t β  </title></programme></tv>"
+	var got Programme
+	if err := Parse(strings.NewReader(doc), Handler{Programme: func(value Programme) error { got = value; return nil }}); err != nil {
+		t.Fatal(err)
+	}
+	if got.Title != "Alpha\t β" {
+		t.Fatalf("title = %q, want trimmed text with internal whitespace", got.Title)
+	}
+	boundary := strings.Repeat("a", maxFieldBytes-2) + " éignored"
+	doc = `<tv><programme start="20260101000000" channel="a"><title>` + boundary + `</title></programme></tv>`
+	if err := Parse(strings.NewReader(doc), Handler{Programme: func(value Programme) error { got = value; return nil }}); err != nil {
+		t.Fatal(err)
+	}
+	if got.Title != strings.Repeat("a", maxFieldBytes-2) || strings.HasSuffix(got.Title, " ") {
+		t.Fatalf("boundary title retained %d bytes with trailing whitespace: %q", len(got.Title), got.Title[len(got.Title)-4:])
+	}
+}
+
+func TestLongXMLTokensAreChunkedWithoutChangingMetadata(t *testing.T) {
+	huge := strings.Repeat("x", 3*xmlTokenChunkBytes)
+	doc := `<tv><!--` + huge + `--><programme start="20260101000000" channel="a">` +
+		`<title><![CDATA[` + huge + `]]></title><desc>` + huge + `</desc></programme></tv>`
+	var got Programme
+	if err := Parse(strings.NewReader(doc), Handler{Programme: func(value Programme) error { got = value; return nil }}); err != nil {
+		t.Fatal(err)
+	}
+	if got.Title != strings.Repeat("x", maxFieldBytes) || got.Desc != strings.Repeat("x", maxFieldBytes) {
+		t.Fatalf("chunked metadata lengths = title %d desc %d", len(got.Title), len(got.Desc))
+	}
+}
+
+func TestChunkingPreservesMalformedXMLDetection(t *testing.T) {
+	prefix := strings.Repeat("x", xmlTokenChunkBytes)
+	for name, doc := range map[string]string{
+		"entity":         `<tv><channel id="a"><display-name>` + prefix + `&private;</display-name></channel></tv>`,
+		"forbidden text": `<tv><channel id="a"><display-name>` + prefix + `]]></display-name></channel></tv>`,
+		"comment":        `<tv><!--` + prefix + `--invalid--></tv>`,
+	} {
+		if err := Parse(strings.NewReader(doc), Handler{Channel: func(Channel) error { return nil }}); err == nil {
+			t.Errorf("%s: malformed XML passed after token chunking", name)
+		}
+	}
+}
+
+func TestOversizedXMLMarkupFailsClosed(t *testing.T) {
+	doc := `<tv><channel id="` + strings.Repeat("x", maxXMLMarkupBytes) + `"/></tv>`
+	if err := Parse(strings.NewReader(doc), Handler{Channel: func(Channel) error { return nil }}); !errors.Is(err, errXMLMarkupTooLarge) {
+		t.Fatalf("err = %v, want errXMLMarkupTooLarge", err)
 	}
 }
 
@@ -225,6 +320,18 @@ func BenchmarkParseRepeatedProgrammeMetadata(b *testing.B) {
 	b.ReportAllocs()
 	for b.Loop() {
 		if err := Parse(strings.NewReader(guide), handler); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func BenchmarkParseHugeDiscardedScalarMetadata(b *testing.B) {
+	huge := strings.Repeat("metadata", 128<<10)
+	guide := `<tv><programme start="20260101000000" channel="a"><title>kept</title><title>` + huge + `</title></programme></tv>`
+	b.SetBytes(int64(len(guide)))
+	b.ReportAllocs()
+	for b.Loop() {
+		if err := Parse(strings.NewReader(guide), Handler{Programme: func(Programme) error { return nil }}); err != nil {
 			b.Fatal(err)
 		}
 	}

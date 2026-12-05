@@ -11,6 +11,7 @@ import (
 	"io"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -70,7 +71,7 @@ type Handler struct {
 // XML is an error. Documents declared as ISO-8859-1 or US-ASCII are accepted
 // as well as UTF-8.
 func Parse(r io.Reader, h Handler) error {
-	d := xml.NewDecoder(bufio.NewReader(r))
+	d := xml.NewDecoder(newChunkXMLReader(r))
 	d.CharsetReader = charsetReader
 	for {
 		tok, err := d.Token()
@@ -97,26 +98,81 @@ func Parse(r io.Reader, h Handler) error {
 	}
 }
 
-type text struct {
-	Value string `xml:",chardata"`
-}
-
-type icon struct {
-	Src string `xml:"src,attr"`
-}
-
 type rawChannel struct {
-	ID           string   `xml:"id,attr"`
-	DisplayNames textList `xml:"display-name"`
-	Icons        []icon   `xml:"icon"`
+	ID           string    `xml:"id,attr"`
+	DisplayNames textList  `xml:"display-name"`
+	Icon         firstIcon `xml:"icon"`
 }
 
 type rawRating struct {
-	System string `xml:"system,attr"`
-	Value  string `xml:"value"`
+	System string      `xml:"system,attr"`
+	Value  boundedText `xml:"value"`
 }
 
 type textList []string
+
+// boundedText decodes an element's direct character data without ever retaining
+// more than maxFieldBytes. Leading and trailing Unicode whitespace is removed,
+// matching clip, while the decoder still consumes and validates the whole
+// element after the retained prefix fills.
+type boundedText string
+
+func (value *boundedText) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
+	text, err := decodeBoundedText(d, start)
+	*value = boundedText(text)
+	return err
+}
+
+type boundedTextBuilder struct {
+	value   []byte
+	pending []byte
+	started bool
+	full    bool
+}
+
+func (b *boundedTextBuilder) add(data []byte) {
+	for len(data) > 0 && !b.full {
+		r, size := utf8.DecodeRune(data)
+		data = data[size:]
+		if unicode.IsSpace(r) {
+			if b.started && len(b.value)+len(b.pending)+size <= maxFieldBytes {
+				b.pending = utf8.AppendRune(b.pending, r)
+			}
+			continue
+		}
+		b.started = true
+		if len(b.value)+len(b.pending)+size > maxFieldBytes {
+			b.full = true
+			b.pending = b.pending[:0]
+			return
+		}
+		b.value = append(b.value, b.pending...)
+		b.pending = b.pending[:0]
+		b.value = utf8.AppendRune(b.value, r)
+	}
+}
+
+func decodeBoundedText(d *xml.Decoder, start xml.StartElement) (string, error) {
+	var b boundedTextBuilder
+	for {
+		token, err := d.Token()
+		if err != nil {
+			return "", err
+		}
+		switch token := token.(type) {
+		case xml.CharData:
+			b.add(token)
+		case xml.StartElement:
+			if err := d.Skip(); err != nil {
+				return "", err
+			}
+		case xml.EndElement:
+			if token.Name == start.Name {
+				return string(b.value), nil
+			}
+		}
+	}
+}
 
 // Decode up to the retention limit and check the XML syntax of later elements
 // without retaining their values.
@@ -124,14 +180,48 @@ func (list *textList) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error
 	if len(*list) == maxListItems {
 		return d.Skip()
 	}
-	var raw text
-	if err := d.DecodeElement(&raw, &start); err != nil {
+	value, err := decodeBoundedText(d, start)
+	if err != nil {
 		return err
 	}
-	if value := clip(raw.Value); value != "" {
+	if value != "" {
 		*list = append(*list, value)
 	}
 	return nil
+}
+
+// firstText retains the first non-empty occurrence of a scalar element and
+// validates every later occurrence without allocating its body.
+type firstText string
+
+func (value *firstText) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
+	if *value != "" {
+		return d.Skip()
+	}
+	text, err := decodeBoundedText(d, start)
+	if text != "" {
+		*value = firstText(text)
+	}
+	return err
+}
+
+// firstIcon retains only the first non-empty src attribute and skips every
+// icon body. Attributes are already materialized by encoding/xml, but no icon
+// slice or repeated value survives the element callback.
+type firstIcon string
+
+func (value *firstIcon) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
+	if *value == "" {
+		for _, attr := range start.Attr {
+			if attr.Name.Local == "src" {
+				if src := clip(attr.Value); src != "" {
+					*value = firstIcon(src)
+				}
+				break
+			}
+		}
+	}
+	return d.Skip()
 }
 
 type ratingList []Rating
@@ -144,7 +234,7 @@ func (list *ratingList) UnmarshalXML(d *xml.Decoder, start xml.StartElement) err
 	if err := d.DecodeElement(&raw, &start); err != nil {
 		return err
 	}
-	if value := clip(raw.Value); value != "" {
+	if value := string(raw.Value); value != "" {
 		*list = append(*list, Rating{System: clip(raw.System), Value: value})
 	}
 	return nil
@@ -154,11 +244,11 @@ type rawProgramme struct {
 	Start      string     `xml:"start,attr"`
 	Stop       string     `xml:"stop,attr"`
 	Channel    string     `xml:"channel,attr"`
-	Titles     []text     `xml:"title"`
-	SubTitles  []text     `xml:"sub-title"`
-	Descs      []text     `xml:"desc"`
+	Title      firstText  `xml:"title"`
+	SubTitle   firstText  `xml:"sub-title"`
+	Desc       firstText  `xml:"desc"`
 	Categories textList   `xml:"category"`
-	Icons      []icon     `xml:"icon"`
+	Icon       firstIcon  `xml:"icon"`
 	Ratings    ratingList `xml:"rating"`
 }
 
@@ -170,7 +260,7 @@ func decodeChannel(d *xml.Decoder, start xml.StartElement, fn func(Channel) erro
 	if err := d.DecodeElement(&raw, &start); err != nil {
 		return fmt.Errorf("xmltv: channel: %w", err)
 	}
-	c := Channel{ID: clip(raw.ID), DisplayNames: raw.DisplayNames, Icon: firstIcon(raw.Icons)}
+	c := Channel{ID: clip(raw.ID), DisplayNames: raw.DisplayNames, Icon: string(raw.Icon)}
 	if c.ID == "" {
 		return nil
 	}
@@ -185,20 +275,21 @@ func decodeProgramme(d *xml.Decoder, start xml.StartElement, fn func(Programme) 
 	if err := d.DecodeElement(&raw, &start); err != nil {
 		return fmt.Errorf("xmltv: programme: %w", err)
 	}
-	begin, ok := ParseTime(raw.Start)
-	if !ok || strings.TrimSpace(raw.Channel) == "" {
+	channel := clip(raw.Channel)
+	begin, ok := ParseTime(clip(raw.Start))
+	if !ok || channel == "" {
 		return nil
 	}
-	stop, _ := ParseTime(raw.Stop)
+	stop, _ := ParseTime(clip(raw.Stop))
 	p := Programme{
-		Channel:    clip(raw.Channel),
+		Channel:    channel,
 		Start:      begin,
 		Stop:       stop,
-		Title:      first(raw.Titles),
-		SubTitle:   first(raw.SubTitles),
-		Desc:       first(raw.Descs),
+		Title:      string(raw.Title),
+		SubTitle:   string(raw.SubTitle),
+		Desc:       string(raw.Desc),
 		Categories: raw.Categories,
-		Icon:       firstIcon(raw.Icons),
+		Icon:       string(raw.Icon),
 		Ratings:    raw.Ratings,
 	}
 	return fn(p)
@@ -260,35 +351,21 @@ func ParseTime(s string) (time.Time, bool) {
 	return time.Time{}, false
 }
 
-func first(values []text) string {
-	for _, v := range values {
-		if s := clip(v.Value); s != "" {
-			return s
-		}
-	}
-	return ""
-}
-
-func firstIcon(icons []icon) string {
-	for _, i := range icons {
-		if s := clip(i.Src); s != "" {
-			return s
-		}
-	}
-	return ""
-}
-
 // clip trims a value and bounds it to maxFieldBytes without splitting a rune.
 func clip(s string) string {
+	originalLen := len(s)
 	s = strings.TrimSpace(s)
 	if len(s) <= maxFieldBytes {
+		if len(s) != originalLen {
+			return strings.Clone(s)
+		}
 		return s
 	}
 	cut := maxFieldBytes
 	for cut > 0 && !utf8.RuneStart(s[cut]) {
 		cut--
 	}
-	return s[:cut]
+	return strings.Clone(s[:cut])
 }
 
 // charsetReader accepts the single-byte encodings guides commonly declare.

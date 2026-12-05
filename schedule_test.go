@@ -6,7 +6,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -181,8 +183,8 @@ func TestScheduleDoesNotExtendEarlierProgrammesPastTheirSuccessor(t *testing.T) 
 	f := fixtureFetcher(t)
 	f.docs[testGuideURL] = []byte(`<tv>
 		<programme channel="news.example" start="20261201090000" stop="20261201100000"><title>In window</title></programme>
-		<programme channel="news.example" start="20261201070000" stop="20261201073000"><title>Finished before window</title></programme>
 		<programme channel="news.example" start="20261201060000"><title>No explicit stop</title></programme>
+		<programme channel="news.example" start="20261201070000" stop="20261201073000"><title>Finished before window</title></programme>
 	</tv>`)
 	p := newTestProvider(t, secretConfig(), f)
 	got, err := p.Schedule(context.Background(), testWindow)
@@ -259,6 +261,11 @@ func TestScheduleErrors(t *testing.T) {
 		}
 		assertNoSecret(t, name, err.Error())
 	}
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := p.Schedule(cancelled, testWindow); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled Schedule error = %v", err)
+	}
 }
 
 func TestScheduleRedactsGuideParserErrors(t *testing.T) {
@@ -296,20 +303,6 @@ func TestScheduleDecodedGuideCap(t *testing.T) {
 	}
 }
 
-// lateCancel reports cancellation once Err has been asked more than n
-// times, so a test can end the context after the fetch, mid-parse.
-type lateCancel struct {
-	context.Context
-	n int
-}
-
-func (c *lateCancel) Err() error {
-	if c.n--; c.n < 0 {
-		return context.Canceled
-	}
-	return nil
-}
-
 func TestScheduleStopsWhenCancelledMidParse(t *testing.T) {
 	f := fixtureFetcher(t)
 	f.docs[testGuideURL] = fixture(t, "guide.xml")
@@ -317,11 +310,13 @@ func TestScheduleStopsWhenCancelledMidParse(t *testing.T) {
 	if _, err := p.Lineup(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	// Two Err calls cover the fetch; the first programme sees the cancel.
-	_, err := p.Schedule(&lateCancel{Context: context.Background(), n: 2}, testWindow)
+	ctx, cancel := context.WithCancel(context.Background())
+	f.hook = cancel
+	_, err := p.Schedule(ctx, testWindow)
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("err = %v, want context.Canceled", err)
 	}
+	waitForScheduleIdle(t, p)
 }
 
 func TestScheduleCapsSlotsPerSource(t *testing.T) {
@@ -415,5 +410,472 @@ func TestScheduleInfersStopFromProgrammeAfterWindow(t *testing.T) {
 		if s.Title != "Last In Window" || !s.Start.Equal(at(11, 0)) || !s.End.Equal(at(13, 0)) {
 			t.Fatalf("slot = %+v, want Last In Window 11:00-13:00 (stop from the nearest later programme)", s)
 		}
+	}
+}
+
+func TestScheduleBoundsRelevantGuideAliases(t *testing.T) {
+	old := relevantGuideChannelLimit
+	relevantGuideChannelLimit = 2
+	t.Cleanup(func() { relevantGuideChannelLimit = old })
+	playlist := "#EXTM3U\n#EXTINF:-1 tvg-name=\"Shared\",Shared\nhttps://stream.example.test/live\n"
+	guide := `<tv>` +
+		`<channel id="private-alias-one"><display-name>Shared</display-name></channel>` +
+		`<channel id="private-alias-two"><display-name>Shared</display-name></channel>` +
+		`<channel id="private-alias-three"><display-name>Shared</display-name></channel></tv>`
+	f := &fakeFetcher{docs: map[string][]byte{testPlaylistURL: []byte(playlist), testGuideURL: []byte(guide)}}
+	p := newTestProvider(t, Config{PlaylistURL: testPlaylistURL, GuideURL: testGuideURL}, f)
+	slots, err := p.Schedule(context.Background(), testWindow)
+	if slots != nil || !errors.Is(err, errGuideResourceLimit) {
+		t.Fatalf("Schedule = %v, %v; want a resource-limit error and no slots", slots, err)
+	}
+	if strings.Contains(err.Error(), "private-alias") {
+		t.Fatalf("resource error leaks guide content: %v", err)
+	}
+}
+
+func TestScheduleBoundsAnExactRelevantGuideChannel(t *testing.T) {
+	old := relevantGuideChannelLimit
+	relevantGuideChannelLimit = 0
+	t.Cleanup(func() { relevantGuideChannelLimit = old })
+	f := fixtureFetcher(t)
+	f.docs[testGuideURL] = []byte(`<tv><channel id="news.example"><display-name>News</display-name></channel></tv>`)
+	slots, err := newTestProvider(t, secretConfig(), f).Schedule(context.Background(), testWindow)
+	if slots != nil || !errors.Is(err, errGuideResourceLimit) {
+		t.Fatalf("Schedule = %v, %v; want exact-channel resource limit", slots, err)
+	}
+}
+
+func TestScheduleBoundsDisplayNameAssociationFanout(t *testing.T) {
+	old := relevantGuideAssociationLimit
+	relevantGuideAssociationLimit = 2
+	t.Cleanup(func() { relevantGuideAssociationLimit = old })
+	playlist := `#EXTM3U
+#EXTINF:-1 tvg-name="Shared",One
+https://stream.example.test/one
+#EXTINF:-1 tvg-name="Shared",Two
+https://stream.example.test/two
+#EXTINF:-1 tvg-name="Shared",Three
+https://stream.example.test/three
+`
+	guide := `<tv><channel id="private-alias"><display-name>Shared</display-name></channel></tv>`
+	f := &fakeFetcher{docs: map[string][]byte{testPlaylistURL: []byte(playlist), testGuideURL: []byte(guide)}}
+	p := newTestProvider(t, Config{PlaylistURL: testPlaylistURL, GuideURL: testGuideURL}, f)
+	slots, err := p.Schedule(context.Background(), testWindow)
+	if slots != nil || !errors.Is(err, errGuideResourceLimit) {
+		t.Fatalf("Schedule = %v, %v; want an association resource-limit error", slots, err)
+	}
+	if strings.Contains(err.Error(), "private-alias") {
+		t.Fatalf("resource error leaks guide content: %v", err)
+	}
+}
+
+func TestScheduleIgnoresUnmatchedChannelsForTheAggregateBudget(t *testing.T) {
+	old := relevantGuideChannelLimit
+	relevantGuideChannelLimit = 1
+	t.Cleanup(func() { relevantGuideChannelLimit = old })
+	var guide strings.Builder
+	guide.WriteString(`<tv>`)
+	for i := range 100 {
+		fmt.Fprintf(&guide, `<channel id="unmatched-%d"><display-name>Other %d</display-name></channel>`, i, i)
+	}
+	guide.WriteString(`<channel id="news.example"><display-name>News</display-name></channel>`)
+	guide.WriteString(`<programme channel="news.example" start="20261201090000" stop="20261201100000"><title>News</title></programme></tv>`)
+	f := fixtureFetcher(t)
+	f.docs[testGuideURL] = []byte(guide.String())
+	slots, err := newTestProvider(t, secretConfig(), f).Schedule(context.Background(), testWindow)
+	if err != nil || len(slots) != 2 {
+		t.Fatalf("Schedule = %d slots, %v; unmatched guide channels consumed the budget", len(slots), err)
+	}
+}
+
+func TestScheduleBoundsAggregateRetainedProgrammes(t *testing.T) {
+	old := retainedGuideProgrammeLimit
+	retainedGuideProgrammeLimit = 2
+	t.Cleanup(func() { retainedGuideProgrammeLimit = old })
+	guide := `<tv><channel id="news.example"><display-name>News</display-name></channel>` +
+		`<programme channel="news.example" start="20261201090000" stop="20261201093000"><title>One</title></programme>` +
+		`<programme channel="news.example" start="20261201093000" stop="20261201100000"><title>Two</title></programme>` +
+		`<programme channel="news.example" start="20261201100000" stop="20261201103000"><title>Three</title></programme></tv>`
+	f := fixtureFetcher(t)
+	f.docs[testGuideURL] = []byte(guide)
+	slots, err := newTestProvider(t, secretConfig(), f).Schedule(context.Background(), testWindow)
+	if slots != nil || !errors.Is(err, errGuideResourceLimit) {
+		t.Fatalf("Schedule = %v, %v; want aggregate programme limit", slots, err)
+	}
+}
+
+func TestGuideCollectorCancellationAndPredecessorLimit(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	collector := guideCollector{ctx: ctx}
+	if err := collector.programme(xmltv.Programme{}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled collector error = %v", err)
+	}
+
+	oldChannels, oldProgrammes := relevantGuideChannelLimit, retainedGuideProgrammeLimit
+	relevantGuideChannelLimit, retainedGuideProgrammeLimit = 1, 0
+	t.Cleanup(func() {
+		relevantGuideChannelLimit, retainedGuideProgrammeLimit = oldChannels, oldProgrammes
+	})
+	collector = guideCollector{
+		ctx: context.Background(), window: testWindow,
+		lineup:        &lineup{byGuideID: map[string][]string{"known": {"source"}}},
+		nameKeys:      map[string][]string{},
+		programmes:    map[string][]xmltv.Programme{},
+		before:        map[string]xmltv.Programme{},
+		after:         map[string]time.Time{},
+		exactGuideIDs: map[string]bool{},
+		relevant:      map[string]bool{"already": true},
+	}
+	if err := collector.programme(xmltv.Programme{Channel: "known", Start: testWindow.From}); !errors.Is(err, errGuideResourceLimit) {
+		t.Fatalf("programme relevant-channel error = %v", err)
+	}
+	collector.relevant = map[string]bool{"known": true}
+	if err := collector.programme(xmltv.Programme{Channel: "known", Start: testWindow.From.Add(-time.Hour)}); !errors.Is(err, errGuideResourceLimit) {
+		t.Fatalf("predecessor programme error = %v", err)
+	}
+}
+
+func TestScheduleInternalCancellationPaths(t *testing.T) {
+	p := newTestProvider(t, secretConfig(), fixtureFetcher(t))
+	key := scheduleKey{generation: 1, from: testWindow.From, to: testWindow.To}
+	done := make(chan struct{})
+	close(done)
+	call := &scheduleCall{done: done, slots: []sdk.ScheduleSlot{{Title: "done"}}}
+	if slots, err := p.waitSchedule(context.Background(), key, call); err != nil || len(slots) != 1 {
+		t.Fatalf("completed wait = %v, %v", slots, err)
+	}
+
+	workContext, cancel := context.WithCancel(context.Background())
+	call = &scheduleCall{done: make(chan struct{}), cancel: cancel, waiters: 1}
+	p.scheduleInflight[key] = call
+	p.abandonSchedule(key, call)
+	if _, ok := p.scheduleInflight[key]; ok || !errors.Is(workContext.Err(), context.Canceled) {
+		t.Fatalf("abandon left call active: present=%v context=%v", ok, workContext.Err())
+	}
+	call.finished = true
+	p.abandonSchedule(key, call)
+
+}
+
+func TestScheduleBoundsAggregateOutputAcrossDuplicateSources(t *testing.T) {
+	old := scheduleSlotLimit
+	scheduleSlotLimit = 1
+	t.Cleanup(func() { scheduleSlotLimit = old })
+	guide := `<tv><programme channel="news.example" start="20261201090000" stop="20261201100000"><title>News</title></programme></tv>`
+	f := fixtureFetcher(t)
+	f.docs[testGuideURL] = []byte(guide)
+	slots, err := newTestProvider(t, secretConfig(), f).Schedule(context.Background(), testWindow)
+	if slots != nil || !errors.Is(err, errGuideResourceLimit) {
+		t.Fatalf("Schedule = %v, %v; want aggregate output limit", slots, err)
+	}
+}
+
+type blockingGuideFetcher struct {
+	mu         sync.Mutex
+	docs       map[string][]byte
+	guideCalls int
+	started    chan struct{}
+	release    chan struct{}
+	startOnce  sync.Once
+}
+
+func (f *blockingGuideFetcher) FetchDocumentLimited(
+	ctx context.Context,
+	rawURL string,
+	_ map[string]string,
+	_ int64,
+	admit func() error,
+) ([]byte, *url.URL, error) {
+	if rawURL == testGuideURL {
+		f.mu.Lock()
+		f.guideCalls++
+		f.mu.Unlock()
+		f.startOnce.Do(func() { close(f.started) })
+		select {
+		case <-f.release:
+		case <-ctx.Done():
+			return nil, nil, ctx.Err()
+		}
+	}
+	if err := admit(); err != nil {
+		return nil, nil, err
+	}
+	u, _ := url.Parse(rawURL)
+	return f.docs[rawURL], u, nil
+}
+
+func (f *blockingGuideFetcher) calls() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.guideCalls
+}
+
+func waitForGuideCalls(t *testing.T, f *blockingGuideFetcher, want int) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if f.calls() == want {
+			return
+		}
+		time.Sleep(time.Millisecond)
+	}
+	t.Fatalf("guide fetches did not reach %d; got %d", want, f.calls())
+}
+
+func newBlockingGuideFetcher(t *testing.T) *blockingGuideFetcher {
+	t.Helper()
+	return &blockingGuideFetcher{
+		docs: map[string][]byte{
+			testPlaylistURL: fixture(t, "lineup.m3u"),
+			testGuideURL:    fixture(t, "guide.xml"),
+		},
+		started: make(chan struct{}),
+		release: make(chan struct{}),
+	}
+}
+
+func waitForScheduleWaiters(t *testing.T, p *Provider, want int) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		p.mu.Lock()
+		got := 0
+		for _, call := range p.scheduleInflight {
+			got += call.waiters
+		}
+		p.mu.Unlock()
+		if got == want {
+			return
+		}
+		time.Sleep(time.Millisecond)
+	}
+	t.Fatalf("schedule waiters did not reach %d", want)
+}
+
+func waitForScheduleKeyWaiters(t *testing.T, p *Provider, key scheduleKey, want int) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		p.mu.Lock()
+		call := p.scheduleInflight[key]
+		got := 0
+		if call != nil {
+			got = call.waiters
+		}
+		p.mu.Unlock()
+		if got == want {
+			return
+		}
+		time.Sleep(time.Millisecond)
+	}
+	t.Fatalf("schedule waiters for %+v did not reach %d", key, want)
+}
+
+func waitForScheduleIdle(t *testing.T, p *Provider) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		p.mu.Lock()
+		idle := len(p.scheduleInflight) == 0
+		p.mu.Unlock()
+		if idle && len(p.scheduleWorkTokens) == 0 {
+			return
+		}
+		time.Sleep(time.Millisecond)
+	}
+	t.Fatal("schedule work did not become idle")
+}
+
+func TestConcurrentSchedulesShareGuideWorkAndCloneCachedResults(t *testing.T) {
+	f := newBlockingGuideFetcher(t)
+	p, err := NewProvider(secretConfig(), f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.Lineup(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	const callers = 8
+	start := make(chan struct{})
+	results := make(chan []sdk.ScheduleSlot, callers)
+	errs := make(chan error, callers)
+	var ready sync.WaitGroup
+	ready.Add(callers)
+	for range callers {
+		go func() {
+			ready.Done()
+			<-start
+			slots, err := p.Schedule(context.Background(), testWindow)
+			results <- slots
+			errs <- err
+		}()
+	}
+	ready.Wait()
+	close(start)
+	<-f.started
+	waitForScheduleWaiters(t, p, callers)
+	close(f.release)
+
+	var first []sdk.ScheduleSlot
+	for range callers {
+		if err := <-errs; err != nil {
+			t.Fatal(err)
+		}
+		slots := <-results
+		if len(slots) == 0 {
+			t.Fatal("coalesced caller received no slots")
+		}
+		if first == nil {
+			first = slots
+		}
+	}
+	if got := f.calls(); got != 1 {
+		t.Fatalf("guide fetches = %d, want one", got)
+	}
+	first[0].Tags[0] = "mutated"
+	cached, err := p.Schedule(context.Background(), testWindow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cached[0].Tags[0] == "mutated" || f.calls() != 1 {
+		t.Fatalf("cached result was shared or refetched: tags=%v calls=%d", cached[0].Tags, f.calls())
+	}
+}
+
+func TestScheduleWaiterCancellationDoesNotCancelOtherWaiters(t *testing.T) {
+	f := newBlockingGuideFetcher(t)
+	p, err := NewProvider(secretConfig(), f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.Lineup(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	first := make(chan error, 1)
+	go func() {
+		_, err := p.Schedule(ctx, testWindow)
+		first <- err
+	}()
+	<-f.started
+	second := make(chan error, 1)
+	go func() {
+		_, err := p.Schedule(context.Background(), testWindow)
+		second <- err
+	}()
+	waitForScheduleWaiters(t, p, 2)
+	cancel()
+	if err := <-first; !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled waiter err = %v", err)
+	}
+	close(f.release)
+	if err := <-second; err != nil {
+		t.Fatalf("remaining waiter err = %v", err)
+	}
+	if got := f.calls(); got != 1 {
+		t.Fatalf("guide fetches = %d, want one", got)
+	}
+}
+
+func TestScheduleBoundsDistinctWorkAndCancelsWhileWaitingForAToken(t *testing.T) {
+	f := newBlockingGuideFetcher(t)
+	p, err := NewProvider(secretConfig(), f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.Lineup(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	errs := make(chan error, maxConcurrentScheduleWork)
+	for offset := range maxConcurrentScheduleWork {
+		window := sdk.ScheduleWindow{
+			From: testWindow.From.Add(time.Duration(offset) * time.Minute),
+			To:   testWindow.To.Add(time.Duration(offset) * time.Minute),
+		}
+		go func() {
+			_, err := p.Schedule(context.Background(), window)
+			errs <- err
+		}()
+	}
+	waitForGuideCalls(t, f, maxConcurrentScheduleWork)
+
+	soleWindow := sdk.ScheduleWindow{From: testWindow.From.Add(2 * time.Hour), To: testWindow.To.Add(2 * time.Hour)}
+	soleKey := scheduleKey{generation: p.lineupGeneration, from: soleWindow.From, to: soleWindow.To}
+	soleContext, cancelSole := context.WithCancel(context.Background())
+	soleBlocked := make(chan error, 1)
+	go func() {
+		_, err := p.Schedule(soleContext, soleWindow)
+		soleBlocked <- err
+	}()
+	waitForScheduleKeyWaiters(t, p, soleKey, 1)
+	cancelSole()
+	if err := <-soleBlocked; !errors.Is(err, context.Canceled) {
+		t.Fatalf("sole blocked Schedule error = %v, want context.Canceled", err)
+	}
+	waitForScheduleKeyWaiters(t, p, soleKey, 0)
+
+	blockedWindow := sdk.ScheduleWindow{From: testWindow.From.Add(time.Hour), To: testWindow.To.Add(time.Hour)}
+	blockedKey := scheduleKey{generation: p.lineupGeneration, from: blockedWindow.From, to: blockedWindow.To}
+	ctx, cancel := context.WithCancel(context.Background())
+	firstBlocked := make(chan error, 1)
+	go func() {
+		_, err := p.Schedule(ctx, blockedWindow)
+		firstBlocked <- err
+	}()
+	waitForScheduleKeyWaiters(t, p, blockedKey, 1)
+	secondBlocked := make(chan error, 1)
+	go func() {
+		_, err := p.Schedule(context.Background(), blockedWindow)
+		secondBlocked <- err
+	}()
+	waitForScheduleKeyWaiters(t, p, blockedKey, 2)
+	if got := f.calls(); got != maxConcurrentScheduleWork {
+		t.Fatalf("guide fetches = %d while tokens are occupied, want %d", got, maxConcurrentScheduleWork)
+	}
+	cancel()
+	if err := <-firstBlocked; !errors.Is(err, context.Canceled) {
+		t.Fatalf("blocked Schedule error = %v, want context.Canceled", err)
+	}
+
+	close(f.release)
+	if err := <-secondBlocked; err != nil {
+		t.Fatalf("joined waiter did not finish after the creator cancelled: %v", err)
+	}
+	for range maxConcurrentScheduleWork {
+		if err := <-errs; err != nil {
+			t.Fatal(err)
+		}
+	}
+	waitForScheduleIdle(t, p)
+}
+
+func TestScheduleCacheExpiresAndLineupRefreshInvalidatesIt(t *testing.T) {
+	f := newBlockingGuideFetcher(t)
+	close(f.release)
+	p, err := NewProvider(secretConfig(), f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 5, 0, 0, 0, 0, time.UTC)
+	p.now = func() time.Time { return now }
+	p.scheduleCacheTTL = time.Minute
+	if _, err := p.Schedule(context.Background(), testWindow); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.Schedule(context.Background(), testWindow); err != nil || f.calls() != 1 {
+		t.Fatalf("cache hit = %v, calls %d", err, f.calls())
+	}
+	now = now.Add(2 * time.Minute)
+	if _, err := p.Schedule(context.Background(), testWindow); err != nil || f.calls() != 2 {
+		t.Fatalf("expired cache = %v, calls %d", err, f.calls())
+	}
+	if _, err := p.Lineup(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.Schedule(context.Background(), testWindow); err != nil || f.calls() != 3 {
+		t.Fatalf("refreshed lineup cache = %v, calls %d", err, f.calls())
 	}
 }

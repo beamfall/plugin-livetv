@@ -410,6 +410,9 @@ func (p *Provider) beginSchedule(
 ) ([]sdk.ScheduleSlot, bool, *scheduleCall, context.Context, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if key.generation != p.lineupGeneration {
+		return nil, false, nil, nil, errScheduleInvalidated
+	}
 	if slots, ok := p.cachedScheduleLocked(key); ok {
 		return slots, true, nil, nil, nil
 	}

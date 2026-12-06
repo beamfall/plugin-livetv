@@ -539,6 +539,11 @@ func TestGuideCollectorCancellationAndPredecessorLimit(t *testing.T) {
 func TestScheduleInternalCancellationPaths(t *testing.T) {
 	p := newTestProvider(t, secretConfig(), fixtureFetcher(t))
 	key := scheduleKey{generation: 1, from: testWindow.From, to: testWindow.To}
+	p.lineupGeneration = 2
+	if _, _, _, _, err := p.beginSchedule(context.Background(), key); !errors.Is(err, errScheduleInvalidated) {
+		t.Fatalf("stale generation begin error = %v", err)
+	}
+	p.lineupGeneration = 1
 	done := make(chan struct{})
 	close(done)
 	call := &scheduleCall{done: done, slots: []sdk.ScheduleSlot{{Title: "done"}}}
@@ -975,7 +980,7 @@ func TestScheduleCacheExpiresAndLineupRefreshInvalidatesIt(t *testing.T) {
 func BenchmarkScheduleJoinInFlight(b *testing.B) {
 	key := scheduleKey{generation: 1, from: testWindow.From, to: testWindow.To}
 	call := &scheduleCall{done: make(chan struct{}), waiters: 1}
-	p := &Provider{scheduleInflight: map[scheduleKey]*scheduleCall{key: call}}
+	p := &Provider{lineupGeneration: 1, scheduleInflight: map[scheduleKey]*scheduleCall{key: call}}
 	b.ReportAllocs()
 	for b.Loop() {
 		_, cached, joined, workContext, err := p.beginSchedule(context.Background(), key)

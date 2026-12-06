@@ -8,14 +8,19 @@
 ## 2. Implementation
 
 - [x] Add redacted bounded account configuration and provenance types.
-- [x] Add exact-origin bounded account/category/live-stream requests.
-- [x] Add stable live-only lineup and tune-time auth recheck; keep origin
-  creation fail-closed pending the structured host transport.
-- [x] Add same-origin XMLTV schedule mapping.
+- [x] Keep product-facing account/category/lineup/schedule/resolve methods
+  dormant before the generic fetcher pending core #249.
+- [x] Retain exact-origin account/category/live-stream and XMLTV parsing only as
+  an internal synthetic foundation.
+- [x] Add whole-guide deadlines, compressed/decoded/ratio/scalar/item budgets,
+  serialized refresh publication and post-operation authorization checks.
+- [x] Redact private provenance across fmt, GoString, JSON and slog.
+- [ ] Keep activation blocked on core #249 structured secret receipts and core
+  #245 keyed client re-identification.
 
 ## 3. Verification
 
-- [x] Add synthetic success and hostile resource/security fixtures.
+- [x] Add synthetic dormancy, success and hostile resource/security fixtures.
 - [x] Run focused tests, race, vulnerability checks and strict OpenSpec.
 - [x] Run `script/gate.sh`.
 - [ ] Archive this change only after landing.

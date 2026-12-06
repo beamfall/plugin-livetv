@@ -118,14 +118,76 @@ func validXtreamConfigForTest() XtreamConfig {
 	}
 }
 
-func newXtreamProvider(t *testing.T, fetcher *fakeXtreamFetcher) *XtreamProvider {
+type xtreamFoundationProvider struct{ *XtreamProvider }
+
+func (p *xtreamFoundationProvider) Categories(ctx context.Context) ([]XtreamCategory, error) {
+	return p.categoriesFoundation(ctx)
+}
+func (p *xtreamFoundationProvider) Lineup(ctx context.Context) ([]sdk.LiveSource, error) {
+	return p.lineupFoundation(ctx)
+}
+func (p *xtreamFoundationProvider) Schedule(ctx context.Context, window sdk.ScheduleWindow) ([]sdk.ScheduleSlot, error) {
+	return p.scheduleFoundation(ctx, window)
+}
+func (p *xtreamFoundationProvider) Resolve(ctx context.Context, locator string) (sdk.LiveOrigin, error) {
+	return p.resolveFoundation(ctx, locator)
+}
+
+func newXtreamProvider(t *testing.T, fetcher *fakeXtreamFetcher) *xtreamFoundationProvider {
 	t.Helper()
 	provider, err := NewXtreamProvider(validXtreamConfigForTest(), fetcher)
 	if err != nil {
 		t.Fatal(err)
 	}
 	provider.now = func() time.Time { return time.Date(2027, 1, 1, 0, 15, 0, 0, time.UTC) }
-	return provider
+	return &xtreamFoundationProvider{provider}
+}
+
+func TestXtreamProductSurfaceIsDormantWithoutCoreSecretCapability(t *testing.T) {
+	fetcher := newFakeXtreamFetcher(t)
+	provider, err := NewXtreamProvider(validXtreamConfigForTest(), fetcher)
+	if err != nil {
+		t.Fatal(err)
+	}
+	window := sdk.ScheduleWindow{
+		From: time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC),
+		To:   time.Date(2027, 1, 1, 1, 0, 0, 0, time.UTC),
+	}
+	if categories, callErr := provider.Categories(context.Background()); categories != nil || !errors.Is(callErr, ErrXtreamHostTransportUnavailable) {
+		t.Fatalf("categories = %#v, %v", categories, callErr)
+	}
+	if sources, callErr := provider.Lineup(context.Background()); sources != nil || !errors.Is(callErr, ErrXtreamHostTransportUnavailable) {
+		t.Fatalf("lineup = %#v, %v", sources, callErr)
+	}
+	if slots, callErr := provider.Schedule(context.Background(), window); slots != nil || !errors.Is(callErr, ErrXtreamHostTransportUnavailable) {
+		t.Fatalf("schedule = %#v, %v", slots, callErr)
+	}
+	if origin, callErr := provider.Resolve(context.Background(), "locator"); origin.URL != "" || len(origin.Headers) != 0 || !errors.Is(callErr, ErrXtreamHostTransportUnavailable) {
+		t.Fatalf("origin = %s, %v", origin.String(), callErr)
+	}
+	if _, ok := provider.SourceProvenance("locator"); ok {
+		t.Fatal("dormant provider exposed provenance")
+	}
+	if len(fetcher.calls) != 0 {
+		t.Fatalf("dormant provider made %d host calls", len(fetcher.calls))
+	}
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, callErr := provider.Categories(cancelled); !errors.Is(callErr, context.Canceled) {
+		t.Fatalf("cancelled dormant categories err = %v", callErr)
+	}
+	if _, callErr := provider.Lineup(cancelled); !errors.Is(callErr, context.Canceled) {
+		t.Fatalf("cancelled dormant lineup err = %v", callErr)
+	}
+	if _, callErr := provider.Schedule(cancelled, window); !errors.Is(callErr, context.Canceled) {
+		t.Fatalf("cancelled dormant schedule err = %v", callErr)
+	}
+	if _, callErr := provider.Schedule(context.Background(), sdk.ScheduleWindow{}); !errors.Is(callErr, sdk.ErrInvalidScheduleWindow) {
+		t.Fatalf("invalid dormant schedule err = %v", callErr)
+	}
+	if _, callErr := provider.Resolve(cancelled, "locator"); !errors.Is(callErr, context.Canceled) {
+		t.Fatalf("cancelled dormant resolve err = %v", callErr)
+	}
 }
 
 func TestXtreamLineupCategoriesResolveScheduleAndProvenance(t *testing.T) {
@@ -241,10 +303,19 @@ func TestXtreamConfigurationAndDiagnosticsRedact(t *testing.T) {
 	if err != nil || provider.endpoint.String() != xtreamEndpoint {
 		t.Fatalf("canonical endpoint = %v, %v", provider.endpoint, err)
 	}
+	provenance := XtreamProvenance{
+		ProviderNamespace: "owner.xtream-compatible", AccountNamespace: xtreamNamespace,
+		UpstreamStableID: "100", RightsBasis: XtreamRightsOwnerAuthorized, Attribution: "Synthetic account",
+	}
+	var provenanceLog bytes.Buffer
+	slog.New(slog.NewTextHandler(&provenanceLog, nil)).Info("provenance", "value", provenance)
 	for _, rendered := range []string{
 		fmt.Sprintf("%+v", cfg), fmt.Sprintf("%#v", cfg), string(mustJSON(t, cfg)),
 		fmt.Sprintf("%+v", provider), fmt.Sprintf("%#v", provider), string(mustJSON(t, provider)),
 		slogValueString(cfg.LogValue()), slogValueString(provider.LogValue()),
+		fmt.Sprintf("%v", provenance), fmt.Sprintf("%+v", provenance), fmt.Sprintf("%#v", provenance), provenance.GoString(),
+		fmt.Sprintf("%s", provenance), fmt.Sprintf("%q", provenance), string(mustJSON(t, provenance)),
+		slogValueString(provenance.LogValue()), provenanceLog.String(),
 	} {
 		for _, secret := range []string{xtreamEndpoint, xtreamUsername, xtreamPassword, xtreamNamespace, "Synthetic account"} {
 			if strings.Contains(rendered, secret) {
@@ -469,6 +540,44 @@ func TestXtreamRefreshRejectsFinalAuthorizationChange(t *testing.T) {
 	}
 }
 
+func TestXtreamCategoriesRejectFinalAuthorizationChange(t *testing.T) {
+	fetcher := newFakeXtreamFetcher(t)
+	fetcher.after = func(key string) {
+		if key == "/base/player_api.php?action=get_live_categories" {
+			fetcher.docs["/base/player_api.php"] = []byte(`{"user_info":{"auth":0,"status":"Disabled","exp_date":"0","active_cons":"0","max_connections":"1","allowed_output_formats":["ts"]}}`)
+			fetcher.after = nil
+		}
+	}
+	if _, err := newXtreamProvider(t, fetcher).Categories(context.Background()); !errors.Is(err, ErrXtreamUnauthorized) {
+		t.Fatalf("final account err = %v", err)
+	}
+}
+
+func TestXtreamCategoriesFoundationRejectsMalformedDocument(t *testing.T) {
+	fetcher := newFakeXtreamFetcher(t)
+	fetcher.docs["/base/player_api.php?action=get_live_categories"] = []byte(`{`)
+	if _, err := newXtreamProvider(t, fetcher).Categories(context.Background()); !errors.Is(err, ErrXtreamResourceLimit) {
+		t.Fatalf("malformed categories err = %v", err)
+	}
+}
+
+func TestXtreamRefreshSingleFlightWaitIsCancellable(t *testing.T) {
+	provider := newXtreamProvider(t, newFakeXtreamFetcher(t))
+	provider.refreshes <- struct{}{}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Millisecond)
+	defer cancel()
+	if _, err := provider.Lineup(ctx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("refresh wait err = %v", err)
+	}
+	<-provider.refreshes
+	provider.mu.RLock()
+	snapshot := provider.current
+	provider.mu.RUnlock()
+	if snapshot != nil {
+		t.Fatal("cancelled refresh published a stale snapshot")
+	}
+}
+
 func TestXtreamResolveAndScheduleFailures(t *testing.T) {
 	provider := newXtreamProvider(t, newFakeXtreamFetcher(t))
 	if _, ok := provider.SourceProvenance("missing"); ok {
@@ -584,10 +693,10 @@ func TestXtreamScheduleSecurityAndResourceFailures(t *testing.T) {
 		t.Fatal(err)
 	}
 	fetcher.docs["/base/xmltv.php"] = gzipXtreamFixture(t, fixtureGuideDocument())
-	oldDecodedLimit := guideDecodedLimit
-	guideDecodedLimit = 1
+	oldDecodedLimit := xtreamGuideDecodedLimit
+	xtreamGuideDecodedLimit = 1
 	_, err := provider.Schedule(context.Background(), window)
-	guideDecodedLimit = oldDecodedLimit
+	xtreamGuideDecodedLimit = oldDecodedLimit
 	if !errors.Is(err, ErrXtreamResourceLimit) {
 		t.Fatalf("decoded guide limit err = %v", err)
 	}
@@ -618,6 +727,53 @@ func TestXtreamScheduleSecurityAndResourceFailures(t *testing.T) {
 	}
 	if _, err := provider.Schedule(context.Background(), window); !errors.Is(err, ErrXtreamUnauthorized) {
 		t.Fatalf("post-guide account err = %v", err)
+	}
+}
+
+func TestXtreamScheduleTotalDeadlineAndHostileGuideBudgets(t *testing.T) {
+	window := sdk.ScheduleWindow{From: time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC), To: time.Date(2027, 1, 1, 1, 0, 0, 0, time.UTC)}
+
+	fetcher := newFakeXtreamFetcher(t)
+	provider := newXtreamProvider(t, fetcher)
+	if _, err := provider.Lineup(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	block := make(chan struct{})
+	fetcher.block = block
+	oldTimeout := xtreamGuideOperationTimeout
+	xtreamGuideOperationTimeout = time.Millisecond
+	_, err := provider.Schedule(context.Background(), window)
+	xtreamGuideOperationTimeout = oldTimeout
+	close(block)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("total operation deadline err = %v", err)
+	}
+
+	if _, err := xtreamGuideReader(bytes.Repeat([]byte("x"), MaxXtreamGuideBytes+1)); !errors.Is(err, ErrXtreamResourceLimit) {
+		t.Fatalf("compressed input limit err = %v", err)
+	}
+
+	fetcher = newFakeXtreamFetcher(t)
+	provider = newXtreamProvider(t, fetcher)
+	if _, err := provider.Lineup(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	hostile := []byte("<tv>" + strings.Repeat(" ", 2<<20) + "</tv>")
+	fetcher.docs["/base/xmltv.php"] = gzipXtreamFixture(t, hostile)
+	if _, err := provider.Schedule(context.Background(), window); !errors.Is(err, ErrXtreamResourceLimit) {
+		t.Fatalf("expansion ratio err = %v", err)
+	}
+
+	fetcher = newFakeXtreamFetcher(t)
+	provider = newXtreamProvider(t, fetcher)
+	if _, err := provider.Lineup(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	longTitle := strings.Repeat("t", 32<<10)
+	fetcher.docs["/base/xmltv.php"] = []byte(`<tv><channel id="synthetic.news"><display-name>Synthetic News</display-name></channel><programme channel="synthetic.news" start="20270101000000 +0000" stop="20270101003000 +0000"><title>` + longTitle + `</title></programme></tv>`)
+	slots, err := provider.Schedule(context.Background(), window)
+	if err != nil || len(slots) != 1 || len(slots[0].Title) > 4096 {
+		t.Fatalf("scalar budget slots = %#v, %v", slots, err)
 	}
 }
 

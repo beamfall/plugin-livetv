@@ -2,6 +2,7 @@ package livetv
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -26,20 +27,25 @@ import (
 )
 
 const (
-	MaxXtreamAccountBytes    = 64 << 10
-	MaxXtreamCategoriesBytes = 256 << 10
-	MaxXtreamStreamsBytes    = 4 << 20
-	MaxXtreamCategories      = 256
-	MaxXtreamJSONDepth       = 16
-	MaxXtreamTuneLimit       = 64
-	XtreamRequestTimeout     = 5 * time.Second
-	maxXtreamRequests        = 2
-	maxXtreamOperations      = 16
-	maxXtreamGuides          = 2
-	maxXtreamEndpointBytes   = 2048
-	maxXtreamCredentialBytes = 1024
-	maxXtreamAttribution     = 512
-	maxXtreamFormats         = 8
+	MaxXtreamAccountBytes              = 64 << 10
+	MaxXtreamCategoriesBytes           = 256 << 10
+	MaxXtreamStreamsBytes              = 4 << 20
+	MaxXtreamGuideBytes                = 16 << 20
+	MaxXtreamGuideDecodedBytes         = 64 << 20
+	MaxXtreamGuideExpansionRatio int64 = 64
+	MaxXtreamCategories                = 256
+	MaxXtreamJSONDepth                 = 16
+	MaxXtreamTuneLimit                 = 64
+	XtreamRequestTimeout               = 5 * time.Second
+	XtreamGuideOperationTimeout        = 15 * time.Second
+	maxXtreamRequests                  = 2
+	maxXtreamOperations                = 16
+	maxXtreamGuides                    = 2
+	maxXtreamEndpointBytes             = 2048
+	maxXtreamCredentialBytes           = 1024
+	maxXtreamAttribution               = 512
+	maxXtreamFormats                   = 8
+	maxXtreamGuideExpansionSlack int64 = 1 << 20
 )
 
 type XtreamRightsBasis string
@@ -47,15 +53,16 @@ type XtreamRightsBasis string
 const XtreamRightsOwnerAuthorized XtreamRightsBasis = "owner-authorized-account"
 
 var (
-	ErrInvalidXtreamConfig     = errors.New("livetv: invalid Xtream-compatible account configuration")
-	ErrXtreamRequest           = errors.New("livetv: Xtream-compatible account request failed")
-	ErrXtreamRedirect          = errors.New("livetv: Xtream-compatible account request changed origin")
-	ErrXtreamResourceLimit     = errors.New("livetv: Xtream-compatible account exceeds resource limits")
-	ErrXtreamUnauthorized      = errors.New("livetv: Xtream-compatible account is not active")
-	ErrXtreamAccountExpired    = errors.New("livetv: Xtream-compatible account expired")
-	ErrXtreamUnsupportedFormat = errors.New("livetv: Xtream-compatible live output is unsupported")
-	ErrXtreamTuneLimit         = errors.New("livetv: Xtream-compatible account tune limit reached")
-	ErrXtreamStreamUnsupported = errors.New("livetv: secret-bearing Xtream-compatible stream transport is unavailable")
+	ErrInvalidXtreamConfig            = errors.New("livetv: invalid Xtream-compatible account configuration")
+	ErrXtreamRequest                  = errors.New("livetv: Xtream-compatible account request failed")
+	ErrXtreamRedirect                 = errors.New("livetv: Xtream-compatible account request changed origin")
+	ErrXtreamResourceLimit            = errors.New("livetv: Xtream-compatible account exceeds resource limits")
+	ErrXtreamUnauthorized             = errors.New("livetv: Xtream-compatible account is not active")
+	ErrXtreamAccountExpired           = errors.New("livetv: Xtream-compatible account expired")
+	ErrXtreamUnsupportedFormat        = errors.New("livetv: Xtream-compatible live output is unsupported")
+	ErrXtreamTuneLimit                = errors.New("livetv: Xtream-compatible account tune limit reached")
+	ErrXtreamStreamUnsupported        = errors.New("livetv: secret-bearing Xtream-compatible stream transport is unavailable")
+	ErrXtreamHostTransportUnavailable = errors.New("livetv: Xtream-compatible account transport awaits Core structured secret support")
 )
 
 // XtreamConfig describes one independently authorized account. Every field is
@@ -108,16 +115,35 @@ type XtreamProvenance struct {
 	Attribution       string
 }
 
-// XtreamProvider implements the compatibility API's bounded account, live
-// catalogue and XMLTV surfaces without opening a socket itself.
+func (p XtreamProvenance) String() string {
+	return "livetv.XtreamProvenance{ProviderNamespace: [redacted], AccountNamespace: [redacted], UpstreamStableID: [redacted], RightsBasis: [redacted], Attribution: [redacted]}"
+}
+func (p XtreamProvenance) GoString() string           { return p.String() }
+func (p XtreamProvenance) Format(f fmt.State, _ rune) { _, _ = f.Write([]byte(p.String())) }
+func (p XtreamProvenance) MarshalJSON() ([]byte, error) {
+	return json.Marshal(struct {
+		ProviderNamespace, AccountNamespace, UpstreamStableID, RightsBasis, Attribution string
+	}{redacted, redacted, redacted, redacted, redacted})
+}
+func (p XtreamProvenance) LogValue() slog.Value {
+	return slog.GroupValue(
+		slog.String("ProviderNamespace", redacted), slog.String("AccountNamespace", redacted),
+		slog.String("UpstreamStableID", redacted), slog.String("RightsBasis", redacted),
+		slog.String("Attribution", redacted))
+}
+
+// XtreamProvider is a dormant compatibility provider. Its product-facing
+// methods fail closed before fetching until Core #249 supplies a structured
+// owner-secret request and receipt capability.
 type XtreamProvider struct {
-	cfg      XtreamConfig
-	fetcher  Fetcher
-	endpoint *url.URL
-	tokens   chan struct{}
-	work     chan struct{}
-	guides   chan struct{}
-	now      func() time.Time
+	cfg       XtreamConfig
+	fetcher   Fetcher
+	endpoint  *url.URL
+	tokens    chan struct{}
+	work      chan struct{}
+	guides    chan struct{}
+	refreshes chan struct{}
+	now       func() time.Time
 
 	mu      sync.RWMutex
 	current *xtreamSnapshot
@@ -185,9 +211,11 @@ func NewXtreamProvider(cfg XtreamConfig, fetcher Fetcher) (*XtreamProvider, erro
 	cfg.CategoryKeys = slices.Clone(cfg.CategoryKeys)
 	return &XtreamProvider{
 		cfg: cfg, fetcher: fetcher, endpoint: endpoint,
-		tokens: make(chan struct{}, maxXtreamRequests),
-		work:   make(chan struct{}, maxXtreamOperations),
-		guides: make(chan struct{}, maxXtreamGuides), now: time.Now,
+		tokens:    make(chan struct{}, maxXtreamRequests),
+		work:      make(chan struct{}, maxXtreamOperations),
+		guides:    make(chan struct{}, maxXtreamGuides),
+		refreshes: make(chan struct{}, 1),
+		now:       time.Now,
 	}, nil
 }
 
@@ -291,6 +319,16 @@ func (p *XtreamProvider) begin(ctx context.Context) (func(), error) {
 }
 
 func (p *XtreamProvider) Categories(ctx context.Context) ([]XtreamCategory, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return nil, ErrXtreamHostTransportUnavailable
+}
+
+// categoriesFoundation exercises the bounded parser foundation in synthetic
+// tests. Product-facing methods remain dormant until Core #249 can bind an
+// owner secret to a closed, redacted request and receipt.
+func (p *XtreamProvider) categoriesFoundation(ctx context.Context) ([]XtreamCategory, error) {
 	done, err := p.begin(ctx)
 	if err != nil {
 		return nil, err
@@ -300,10 +338,23 @@ func (p *XtreamProvider) Categories(ctx context.Context) ([]XtreamCategory, erro
 		return nil, err
 	}
 	categories, _, err := p.categories(ctx)
-	return categories, err
+	if err != nil {
+		return nil, err
+	}
+	if _, err := p.account(ctx); err != nil {
+		return nil, err
+	}
+	return categories, nil
 }
 
 func (p *XtreamProvider) Lineup(ctx context.Context) ([]sdk.LiveSource, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return nil, ErrXtreamHostTransportUnavailable
+}
+
+func (p *XtreamProvider) lineupFoundation(ctx context.Context) ([]sdk.LiveSource, error) {
 	done, err := p.begin(ctx)
 	if err != nil {
 		return nil, err
@@ -317,6 +368,12 @@ func (p *XtreamProvider) Lineup(ctx context.Context) ([]sdk.LiveSource, error) {
 }
 
 func (p *XtreamProvider) refresh(ctx context.Context) (*xtreamSnapshot, error) {
+	select {
+	case p.refreshes <- struct{}{}:
+		defer func() { <-p.refreshes }()
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 	account, err := p.account(ctx)
 	if err != nil {
 		return nil, err
@@ -407,6 +464,19 @@ func (p *XtreamProvider) Schedule(ctx context.Context, window sdk.ScheduleWindow
 	if err := window.Validate(); err != nil {
 		return nil, err
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return nil, ErrXtreamHostTransportUnavailable
+}
+
+func (p *XtreamProvider) scheduleFoundation(ctx context.Context, window sdk.ScheduleWindow) ([]sdk.ScheduleSlot, error) {
+	if err := window.Validate(); err != nil {
+		return nil, err
+	}
+	operationContext, cancel := context.WithTimeout(ctx, xtreamGuideOperationTimeout)
+	defer cancel()
+	ctx = operationContext
 	done, err := p.begin(ctx)
 	if err != nil {
 		return nil, err
@@ -428,11 +498,11 @@ func (p *XtreamProvider) Schedule(ctx context.Context, window sdk.ScheduleWindow
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
-	data, err := p.fetchDocument(ctx, "XMLTV guide", "xmltv.php", nil, MaxGuideBytes)
+	data, err := p.fetchDocument(ctx, "XMLTV guide", "xmltv.php", nil, MaxXtreamGuideBytes)
 	if err != nil {
 		return nil, err
 	}
-	r, err := guideReader(data)
+	r, err := xtreamGuideReader(data)
 	if err != nil {
 		return nil, err
 	}
@@ -458,6 +528,13 @@ func (p *XtreamProvider) Schedule(ctx context.Context, window sdk.ScheduleWindow
 }
 
 func (p *XtreamProvider) Resolve(ctx context.Context, locator string) (sdk.LiveOrigin, error) {
+	if err := ctx.Err(); err != nil {
+		return sdk.LiveOrigin{}, err
+	}
+	return sdk.LiveOrigin{}, ErrXtreamHostTransportUnavailable
+}
+
+func (p *XtreamProvider) resolveFoundation(ctx context.Context, locator string) (sdk.LiveOrigin, error) {
 	done, err := p.begin(ctx)
 	if err != nil {
 		return sdk.LiveOrigin{}, err
@@ -489,6 +566,30 @@ func (p *XtreamProvider) Resolve(ctx context.Context, locator string) (sdk.LiveO
 	// every host transport diagnostic and receipt redacts path segments. Do not
 	// construct the path until Core owns a structured secret-bearing request.
 	return sdk.LiveOrigin{}, ErrXtreamStreamUnsupported
+}
+
+var (
+	xtreamGuideDecodedLimit     int64 = MaxXtreamGuideDecodedBytes
+	xtreamGuideExpansionRatio   int64 = MaxXtreamGuideExpansionRatio
+	xtreamGuideExpansionSlack   int64 = maxXtreamGuideExpansionSlack
+	xtreamGuideOperationTimeout       = XtreamGuideOperationTimeout
+)
+
+// xtreamGuideReader applies connector-specific compressed, decoded and
+// expansion-ratio budgets before the shared XMLTV scalar/list/item budgets.
+func xtreamGuideReader(data []byte) (io.Reader, error) {
+	if int64(len(data)) > MaxXtreamGuideBytes {
+		return nil, ErrXtreamResourceLimit
+	}
+	if !bytes.HasPrefix(data, []byte{0x1f, 0x8b}) {
+		return &cappedReader{r: bytes.NewReader(data), left: xtreamGuideDecodedLimit}, nil
+	}
+	zr, err := gzip.NewReader(bytes.NewReader(data))
+	if err != nil {
+		return nil, &guideReadError{cause: err}
+	}
+	ratioLimit := int64(len(data))*xtreamGuideExpansionRatio + xtreamGuideExpansionSlack
+	return &cappedReader{r: zr, left: min(xtreamGuideDecodedLimit, ratioLimit)}, nil
 }
 
 func (p *XtreamProvider) SourceProvenance(locator string) (XtreamProvenance, bool) {

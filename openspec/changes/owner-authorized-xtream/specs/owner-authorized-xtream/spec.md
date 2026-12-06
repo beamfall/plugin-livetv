@@ -14,126 +14,179 @@ or geo workarounds. Account availability SHALL NOT imply redistribution rights.
   owner-authorization basis
 - **THEN** construction fails before an account request is made
 
-### Requirement: Public account requests preserve the host egress boundary
+### Requirement: Product account methods remain dormant pending Core secret transport
 
-The first slice SHALL accept only a canonical public HTTPS endpoint with no
-userinfo, query or fragment. Every account document SHALL be fetched through
-the host's public-only SSRF and DNS-rebinding gate with a byte cap, deadline and
-admission callback. The connector SHALL reject redirects and any final URL
-different from the exact credential-bearing request. Private, loopback,
-link-local and cleartext endpoints SHALL NOT fall back around that gate.
+Construction SHALL validate configuration without opening a socket. Until
+core#249 supplies a closed structured owner-secret request and redacted receipt,
+`Categories`, `Lineup`, `Schedule` and `Resolve` SHALL fail with a fixed
+unavailable error before invoking the generic document fetcher. They SHALL
+return no category, source, slot, origin or provenance state. Core's generic
+document URL policy SHALL NOT be weakened or bypassed to carry credential query
+parameters.
 
-#### Scenario: Account API redirects after receiving credentials
+#### Scenario: A configured account is queried before core#249 lands
 
-- **WHEN** the host reports a final URL different from the exact requested URL
-- **THEN** the response is discarded and no catalogue or origin is returned
+- **WHEN** any product-facing account method is called
+- **THEN** it returns unavailable and the supplied fetcher's call count remains
+  zero
 
-#### Scenario: Owner supplies a LAN account endpoint
+#### Scenario: A dormant call is already cancelled
 
-- **WHEN** the endpoint is private or cannot use public HTTPS
-- **THEN** this connector refuses configuration pending the Core #239
-  device-bound request and stream-open capability
+- **WHEN** a product-facing method receives a cancelled context
+- **THEN** cancellation is returned without making a request
 
-### Requirement: Account and catalogue work is bounded
+### Requirement: Future public requests preserve the host egress boundary
 
-Account, live-category, live-stream and guide responses SHALL have independent
-byte limits and request deadlines. JSON depth, category count, stream count,
-string sizes, active network requests and total in-flight operations SHALL be
-bounded. Cancellation SHALL stop queued and active work promptly. Unknown
-fields SHALL NOT escape the response byte/depth budget.
+Activation SHALL require core#249 to accept only a canonical public HTTPS
+origin, assemble the closed credential-bearing query inside Core, enforce its
+public-only SSRF and DNS-rebinding policy, reject redirects and return a receipt
+bound to exact origin, purpose and secret epoch. The connector SHALL revalidate
+that receipt after an operation before publishing results. Private, loopback,
+link-local and cleartext endpoints SHALL NOT fall back around that capability.
 
-#### Scenario: Catalogue is deep or contains too many streams
+#### Scenario: Authorization or secret epoch changes during an operation
 
-- **WHEN** a synthetic response exceeds the JSON depth or item cap
-- **THEN** the whole refresh fails with a redacted resource-limit error and no
-  partial lineup replaces the previous snapshot
+- **WHEN** the final receipt no longer matches the capability that began the
+  operation
+- **THEN** the result is discarded and no snapshot or guide is published
+
+### Requirement: Synthetic foundation work is bounded
+
+The non-product parser foundation SHALL give account, live-category,
+live-stream and guide responses independent byte limits and request deadlines.
+JSON depth, XML scalar/list sizes, category count, stream count, active
+requests, guide parsers and total work SHALL be bounded. Cancellation SHALL
+stop queued and active work promptly.
+
+#### Scenario: A synthetic catalogue exceeds a bound
+
+- **WHEN** a response exceeds its byte, depth, item or scalar cap
+- **THEN** the operation returns a redacted resource-limit error and publishes
+  no partial result
+
+### Requirement: Synthetic guide decoding has one total budget
+
+The complete synthetic schedule operation, including fetch, gzip decode and
+XML parse, SHALL have one deadline. Compressed bytes, decoded bytes and
+expansion ratio SHALL each have conservative independent limits.
+
+#### Scenario: A gzip guide expands excessively
+
+- **WHEN** a synthetic guide crosses its decoded byte or expansion-ratio cap
+- **THEN** parsing stops with a redacted resource-limit error
+
+### Requirement: Refresh publication is serialized
+
+The synthetic foundation SHALL admit at most one refresh publication path at a
+time so an older refresh cannot replace newer state. Waiting for that admission
+SHALL observe cancellation.
+
+#### Scenario: A refresh waits behind another refresh
+
+- **WHEN** its context expires before publication admission
+- **THEN** it returns cancellation and publishes no snapshot
 
 ### Requirement: Catalogue pagination is not guessed
 
 The compatibility API defines no trustworthy portable pagination semantics.
-The connector SHALL consume one bounded catalogue response and reject excess
+The foundation SHALL consume one bounded catalogue response and reject excess
 items rather than guess page parameters that could skip or duplicate sources.
 
 #### Scenario: Catalogue exceeds the single-response item cap
 
-- **WHEN** the response contains more live streams than the connector cap
+- **WHEN** a synthetic response contains more live streams than the connector
+  cap
 - **THEN** refresh fails instead of requesting undocumented pages
 
-### Requirement: Only live sources receive stable opaque identities
+### Requirement: Internal identities are stable
 
-The connector SHALL accept only closed live stream records with a positive
-upstream stream ID. It SHALL derive the key and locator from the configured
-account namespace plus that ID, not category, display name, order, endpoint or
-credential. Duplicate IDs SHALL fail the refresh. Disabled/non-live records and
-unselected categories SHALL not become sources.
+The foundation SHALL accept only closed live stream records with a positive
+upstream stream ID. It SHALL derive an internal deduplication key from the
+configured account namespace plus that ID, not category, display name, order,
+endpoint or credential. Duplicate IDs SHALL fail the refresh.
 
 #### Scenario: Categories and order change
 
-- **WHEN** the same upstream live stream appears in a different category and
-  catalogue position on refresh
-- **THEN** its key and locator remain unchanged
+- **WHEN** the same synthetic upstream live stream appears in a different
+  category and catalogue position on refresh
+- **THEN** its internal key remains unchanged but is not presented as a client
+  privacy identifier
 
-### Requirement: Credentials and account catalogue remain secret
+### Requirement: Internal hashes are not client privacy identifiers
+
+The account namespace is non-secret, so its hash SHALL NOT be treated as
+cryptographically non-enumerable or projected to clients. Activation SHALL
+remain blocked on the keyed re-identification contract in core#245.
+
+#### Scenario: A client projection is requested before core#245
+
+- **WHEN** only the foundation's non-secret namespace hash exists
+- **THEN** the connector remains dormant rather than exposing that key as a
+  privacy boundary
+
+### Requirement: Credentials and private connector state remain secret
 
 Endpoint, username, password, request URLs, response bytes and private provider
-state SHALL redact under fmt, JSON and structured logging. Errors SHALL not
-include host errors or attacker-controlled response text. Stored locators SHALL
-contain no endpoint, username, password, stream URL or reversible upstream ID.
+state SHALL redact under fmt, GoString, JSON and structured logging. Errors
+SHALL not include host errors or attacker-controlled response text. Stored
+internal locators SHALL contain no endpoint, username, password, stream URL or
+reversible upstream ID. No `/live/{user}/{pass}` path SHALL be constructed.
 
-#### Scenario: A request fails with credentials in its URL
+#### Scenario: Diagnostics render provenance
 
-- **WHEN** the host returns an error containing the request URL
-- **THEN** the connector returns a generic typed error while preserving only a
-  safe wrapped cause for programmatic inspection
+- **WHEN** private provenance is formatted, JSON encoded or logged
+- **THEN** account namespace, upstream ID, rights basis and attribution are all
+  redacted
 
-### Requirement: Tuning revalidates authorization and fails unsupported paths closed
+### Requirement: Authorization is checked after foundation operations
 
-The connector SHALL recheck account active/expiry state at tune time. Because
-the compatibility protocol places credentials in the stream path, the current
-URL-only `sdk.LiveOrigin` SHALL NOT be used: resolution SHALL fail closed until
-the host owns a structured request that redacts the path through open,
-diagnostics and receipts. No credential-bearing URL SHALL be constructed or
-persisted.
+The synthetic account/category, refresh and schedule paths SHALL recheck
+account active and expiry state after their upstream work and before returning
+or publishing data. This check is test evidence only; product activation SHALL
+add the core#249 secret-epoch receipt revalidation.
 
-#### Scenario: Account expires after lineup refresh
+#### Scenario: Account is disabled after a document is fetched
 
-- **WHEN** tune-time account status is expired
-- **THEN** resolution returns an empty origin and an expiry error
+- **WHEN** the final synthetic account check reports disabled
+- **THEN** the operation fails and publishes no new data
 
 ### Requirement: Unsupported origins return no URL
 
-Unknown or removed streams, expired accounts, unsupported output formats,
-catch-up and protected playback SHALL return no origin. A private or LAN origin
-SHALL remain unsupported until the same pinned capability survives stream open.
+The product surface SHALL return no origin while dormant. The synthetic tuning
+foundation SHALL also return no origin for unknown or removed streams, expired
+accounts, unsupported output formats, catch-up and protected playback. It
+SHALL never construct the protocol's credential-bearing stream path.
 
-#### Scenario: Live output format is unsupported
+#### Scenario: Live output format is otherwise supported
 
-- **WHEN** the account offers no closed supported live format
-- **THEN** the connector returns an empty origin and an unsupported error
+- **WHEN** synthetic account validation and lookup succeed
+- **THEN** resolution still returns an empty origin and the closed stream
+  transport error
 
 ### Requirement: XMLTV mapping does not widen the account grant
 
-The XMLTV document SHALL be fetched from the same canonical account origin with
-the same credential and request bounds, then parsed through the existing
-bounded guide collector for the current live lineup. Guide data SHALL not
-create sources, origins, rights, replay URLs or cross-provider aliases.
+The synthetic foundation SHALL parse only a same-origin account XMLTV document
+through the bounded guide collector for the current live lineup. Guide data
+SHALL not create sources, origins, rights, replay URLs or cross-provider
+aliases.
 
 #### Scenario: Guide names collide across accounts
 
-- **WHEN** two owner accounts expose equal channel display names
-- **THEN** their account-scoped keys remain distinct and guide data cannot
-  merge them across provider instances
+- **WHEN** two synthetic owner accounts expose equal channel display names
+- **THEN** their account-scoped internal keys remain distinct and guide data
+  cannot merge them across provider instances
 
 ### Requirement: Provenance is closed and non-authoritative until consumers land
 
-Private connector metadata SHALL expose a bounded provider namespace, opaque
+Private foundation metadata MAY retain a bounded provider namespace, opaque
 account namespace, upstream stable identifier, owner-visible attribution and
 the closed owner-authorized-account basis. It SHALL carry no credential or
-origin. Until the SDK/Core #11 contract lands, this metadata SHALL not be
-projected as an authoritative distribution or territory grant.
+origin and SHALL redact in every supported diagnostic representation. Until
+the SDK/Core rights contract lands, it SHALL not be projected as an
+authoritative distribution or territory grant.
 
 #### Scenario: Owner supplies attribution but no territory grant
 
-- **WHEN** a source is ingested from the authorized account
+- **WHEN** a synthetic source is parsed from the authorized account
 - **THEN** private provenance retains bounded attribution while availability
   territory remains unknown rather than worldwide

@@ -1,6 +1,6 @@
 # AGENTS.md — Beamfall Live TV
 
-Live TV plugin for [Beamfall Core](https://github.com/beamfall/core). Current support is live channels from owner-supplied M3U/XMLTV plus a bounded owner-authorized Xtream-compatible catalogue/guide foundation. Xtream tuning and LAN connectors remain blocked on host security contracts.
+Live TV plugin for [Beamfall Core](https://github.com/beamfall/core). Current support is live channels from owner-supplied M3U/XMLTV plus a dormant bounded owner-authorized Xtream-compatible parser/contract foundation. Every Xtream product method and all LAN connectors remain blocked on host security contracts.
 
 > **This file is canonical.** `CLAUDE.md` is a symlink to it — edit `AGENTS.md`, never maintain a
 > second copy.
@@ -15,7 +15,7 @@ Use normal repo-local CLI and shell tools.
 
 - `bundle.go` — plugin bundle: identity, store boundary, `live-source` capability, certification scale.
 - `provider.go`, `config.go`, `rating.go` — the M3U/XMLTV `sdk.LiveSourceProvider`: lineup, tune-time resolve, guide slots, redacted config.
-- `xtream.go` — bounded owner-authorized public-HTTPS account/category/live-stream/XMLTV ingestion; tune resolution stays fail-closed while credentials would occupy URL path segments.
+- `xtream.go` — dormant owner-authorized Xtream-compatible contract/parser foundation. Product methods make no requests until Core supplies the structured owner-secret capability in core#249; tune resolution also remains fail-closed while credentials would occupy URL path segments.
 - `m3u/`, `xmltv/` — bounded playlist and streaming guide parsers, each with `testdata/` fixtures.
 - `conformance_test.go` — `sdktest.RunBundleConformance` plus the store-suppression floor.
 - `tools/` — pinned tool module; `script/gate.sh`, `.github/workflows/`, `testing/` — gate and CI.

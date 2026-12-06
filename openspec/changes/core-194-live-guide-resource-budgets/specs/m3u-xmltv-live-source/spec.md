@@ -23,7 +23,19 @@ guide content, an address, a header value or a credential.
 - **WHEN** callers request the same schedule window concurrently for one lineup generation
 - **THEN** they share one guide fetch and parse while retaining independent cancellation
 
+#### Scenario: Many distinct windows arrive while guide workers are busy
+
+- **WHEN** callers fill the active guide-work budget and continue requesting distinct windows
+- **THEN** the provider bounds queued distinct work and refuses excess requests with the redacted
+  resource-limit error while identical requests may still join admitted work
+
 #### Scenario: Lineup refresh invalidates guide results
 
 - **WHEN** the playlist is refreshed after a schedule result was cached
-- **THEN** a later schedule request does not reuse the prior lineup generation's guide result
+- **THEN** the provider cancels old-generation in-flight work and a later schedule request does not
+  reuse the prior lineup generation's guide result
+
+#### Scenario: Channel-only guide parsing is canceled
+
+- **WHEN** cancellation occurs while a large guide is still decoding channel metadata
+- **THEN** parsing stops promptly without waiting for a programme callback or returning partial slots

@@ -3,11 +3,9 @@
 ## Report a vulnerability privately
 
 Email **security@beamfall.com** with a description, affected component and version or commit, and
-reproduction steps or a proof of concept. Email is the primary route.
-
-GitHub's private **[Report a vulnerability](https://github.com/beamfall/plugin-livetv/security/advisories/new)**
-form is also available. Do not open a public issue or discussion for a
-suspected vulnerability.
+reproduction steps or a proof of concept. Email is the verified private route. GitHub private
+vulnerability reporting is not currently enabled for this repository. Do not open a public issue
+or discussion for a suspected vulnerability.
 
 Report security defects in Beamfall-authored software or Beamfall-operated services. Include the
 affected component and version or commit, reproduction steps or a proof of concept, impact, and any

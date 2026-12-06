@@ -8,11 +8,11 @@ The Live TV plugin adds live channels to
 [Beamfall Core](https://github.com/beamfall/core) from sources you already
 have: M3U playlists and XMLTV programme guides.
 
-**Status: M3U and XMLTV.** The plugin supplies live channels and their guide to
-core through the plugin SDK's live source seam (ADR-0244). Xtream Codes
-accounts follow in CORE-3776. Core does not compile the plugin in yet: that
-waits on the store denylists in CORE-2693, along with the screens where an
-owner adds a playlist.
+**Status: M3U/XMLTV, plus an HDHomeRun connector foundation.** The plugin
+supplies live channels through the plugin SDK's live source seam (ADR-0244).
+Core does not compile or configure the plugin yet; the owner-only setup and
+secure provider factory are tracked in [Core #239](https://github.com/beamfall/core/issues/239).
+Xtream Codes accounts and TVHeadend remain separate follow-up work.
 
 ## How it works
 
@@ -38,6 +38,33 @@ goes through core's egress and SSRF limits.
 Addresses and header values can carry credentials. `Config` redacts them in
 every format, JSON and log output, and errors from the provider never include
 them.
+
+### HDHomeRun on the local network
+
+`NewHDHomeRunProvider` implements SiliconDust's official device HTTP API for
+hardware an owner explicitly configures. It reads `discover.json`,
+`lineup_status.json` and `lineup.json`; it does not use broadcast discovery,
+scrape a web interface or bundle channel data. Device-auth values returned by
+the API are ignored.
+
+The connector does not relax the public fetcher's SSRF protection and never
+opens a socket. Its `LANDeviceTransport` is a capability Core #239 must create
+after an owner confirms one endpoint and Core pins one private address. Every
+response is checked for a redirect, final-URL change and peer-address rebinding.
+The configured DeviceID and observed model are checked again before each tune.
+Lineup/status bytes, channel and string counts, request time and concurrency are
+bounded. DRM-marked channels are omitted, stable stored locators reveal no
+device or stream URL, and the device tuner count is enforced as the Library's
+`MaxTunes`.
+
+The current plugin SDK's `LiveOrigin` can carry only a URL, not the pinned LAN
+capability. Returning that private URL would either fail the public SSRF gate or
+allow a new DNS resolution at stream-open time. `Resolve` therefore fails
+closed with `ErrLANDeviceStreamUnsupported`, even for a valid cached channel.
+Core #239 must add a tune-open contract that carries the same device-bound
+capability through the actual connection before this connector can have an
+end-user activation path. The normal public-address egress gate remains
+unchanged. TVHeadend will use that provider-neutral seam in a later change.
 
 ## App Store boundary
 

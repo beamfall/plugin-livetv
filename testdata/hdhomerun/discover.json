@@ -1,0 +1,11 @@
+{
+  "FriendlyName": "Synthetic HDHomeRun",
+  "ModelNumber": "HDHR5-2US",
+  "FirmwareName": "hdhomerun5_atsc",
+  "FirmwareVersion": "20990101",
+  "DeviceID": "1234ABCD",
+  "DeviceAuth": "fixture-auth-must-never-escape",
+  "BaseURL": "http://device.lan",
+  "LineupURL": "http://device.lan/lineup.json",
+  "TunerCount": 2
+}

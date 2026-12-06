@@ -11,8 +11,10 @@ import (
 // entry, so the contract is: no panic, every kept value valid UTF-8 and
 // within its cap, and no entry without a stream address.
 func FuzzParse(f *testing.F) {
-	if data, err := os.ReadFile("testdata/playlist.m3u"); err == nil {
-		f.Add(data)
+	for _, fixture := range []string{"testdata/playlist.m3u", "testdata/advisory-hostile.m3u"} {
+		if data, err := os.ReadFile(fixture); err == nil {
+			f.Add(data)
+		}
 	}
 	for _, seed := range []string{
 		"",
@@ -42,6 +44,35 @@ func FuzzParse(f *testing.F) {
 				if len(v) > maxFieldBytes || !utf8.ValidString(v) {
 					t.Fatalf("bad field value %q in %+v", v, e)
 				}
+			}
+			if e.Advisory == nil {
+				continue
+			}
+			if len(e.Advisory.Countries) > maxAdvisoryValues ||
+				len(e.Advisory.Languages) > maxAdvisoryValues ||
+				e.Advisory.CatchupDays > maxCatchupDays {
+				t.Fatalf("advisory metadata exceeds its bound")
+			}
+			for _, country := range e.Advisory.Countries {
+				if normalized, ok := normalizeCountry(country); !ok || normalized != country {
+					t.Fatalf("non-canonical country %q", country)
+				}
+			}
+			for _, language := range e.Advisory.Languages {
+				if normalized, ok := normalizeLanguage(language); !ok || normalized != language {
+					t.Fatalf("non-canonical language %q", language)
+				}
+			}
+			switch e.Advisory.CatchupMode {
+			case "", CatchupDefault, CatchupAppend, CatchupShift, CatchupFlussonic, CatchupXtream:
+			default:
+				t.Fatalf("open catch-up mode %q", e.Advisory.CatchupMode)
+			}
+			switch e.Advisory.Protection {
+			case "", ProtectionWidevine, ProtectionPlayReady, ProtectionFairPlay,
+				ProtectionClearKey, ProtectionUnsupported:
+			default:
+				t.Fatalf("open protection system %q", e.Advisory.Protection)
 			}
 		}
 	})

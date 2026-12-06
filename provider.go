@@ -146,6 +146,7 @@ type stream struct {
 	displayNames [2]string
 	userAgent    string
 	referrer     string
+	advisory     *m3u.AdvisoryMetadata
 }
 
 // lineup is one parsed playlist.
@@ -259,12 +260,23 @@ func buildLineup(pl m3u.Playlist, cfg Config) *lineup {
 		l.streams[key] = stream{
 			url: k.url, guideID: k.entry.GuideID, displayNames: [2]string{k.entry.GuideName, k.entry.Title},
 			userAgent: k.entry.UserAgent, referrer: k.entry.Referrer,
+			advisory: cloneAdvisoryMetadata(k.entry.Advisory),
 		}
 		if k.entry.GuideID != "" {
 			l.byGuideID[k.entry.GuideID] = append(l.byGuideID[k.entry.GuideID], key)
 		}
 	}
 	return l
+}
+
+func cloneAdvisoryMetadata(value *m3u.AdvisoryMetadata) *m3u.AdvisoryMetadata {
+	if value == nil {
+		return nil
+	}
+	clone := *value
+	clone.Countries = slices.Clone(value.Countries)
+	clone.Languages = slices.Clone(value.Languages)
+	return &clone
 }
 
 // sourceKey derives a stable key from an entry's guide id, name or title. A

@@ -1,0 +1,9 @@
+#EXTM3U
+#KODIPROP:inputstream.adaptive.license_type=com.widevine.alpha
+#KODIPROP:inputstream.adaptive.license_key=https://license.example.test/wv?token=never-retain
+#EXTINF:-1 tvg-id="official.news" tvg-country="us,GB,ZZ,UK,US" tvg-language="en-us;zh-Hant-TW;x-private;English;en_US" catchup="append" catchup-days="7" catchup-source="https://replay.example.test/{utc}?token=never-retain",Official News
+https://stream.example.test/news.m3u8
+#KODIPROP:inputstream.adaptive.license_type=attacker-controlled-system-name
+#KODIPROP:inputstream.adaptive.license_key=attacker-secret
+#EXTINF:-1 tvg-country="DE" tvg-language="de-DE" catchup="arbitrary" catchup-days="999",Unknown Protection
+https://stream.example.test/other.m3u8

@@ -55,6 +55,34 @@ func TestLineupFromPlaylist(t *testing.T) {
 	}
 }
 
+func TestBuildLineupRetainsAdvisoryMetadataPrivatelyWithoutSDKEmission(t *testing.T) {
+	playlist := m3u.Parse([]byte(`#EXTINF:-1 tvg-id="news" tvg-country="US" tvg-language="en-US" catchup="shift" catchup-days="3",News
+https://stream.example.test/news
+`))
+	lineup := buildLineup(playlist, Config{})
+	if len(lineup.sources) != 1 {
+		t.Fatalf("sources = %#v", lineup.sources)
+	}
+	wantSource := sdk.LiveSource{
+		Key: sourceKey("news"), Number: "1", Title: "News", Locator: sourceKey("news"),
+	}
+	if fmt.Sprintf("%#v", lineup.sources[0]) != fmt.Sprintf("%#v", wantSource) {
+		t.Fatalf("sdk source changed: %#v, want %#v", lineup.sources[0], wantSource)
+	}
+	wantAdvisory := m3u.AdvisoryMetadata{
+		Countries: []string{"US"}, Languages: []string{"en-US"},
+		CatchupMode: m3u.CatchupShift, CatchupDays: 3,
+	}
+	got := lineup.streams[sourceKey("news")].advisory
+	if got == nil || fmt.Sprintf("%#v", *got) != fmt.Sprintf("%#v", wantAdvisory) {
+		t.Fatalf("private advisory = %#v, want %#v", got, wantAdvisory)
+	}
+	playlist.Entries[0].Advisory.Countries[0] = "GB"
+	if got.Countries[0] != "US" {
+		t.Fatalf("private advisory aliases parser memory: %#v", got)
+	}
+}
+
 func BenchmarkBuildLineup(b *testing.B) {
 	playlist := m3u.Playlist{Entries: make([]m3u.Entry, sdk.MaxLineupSources)}
 	for i := range playlist.Entries {

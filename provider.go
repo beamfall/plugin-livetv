@@ -53,7 +53,11 @@ const (
 	// maxConcurrentScheduleWork bounds different windows. Identical work is
 	// coalesced before it consumes another token.
 	maxConcurrentScheduleWork = 4
-	defaultScheduleCacheTTL   = 30 * time.Second
+	// maxInflightScheduleCalls bounds both active and token-waiting distinct
+	// windows. Without a queue bound, unique nanosecond windows could retain an
+	// unbounded map entry and goroutine even though active fetches were capped.
+	maxInflightScheduleCalls = 16
+	defaultScheduleCacheTTL  = 30 * time.Second
 )
 
 // Tests lower the aggregate limits without constructing huge guides.
@@ -62,6 +66,7 @@ var (
 	relevantGuideAssociationLimit = maxRelevantGuideAssociations
 	retainedGuideProgrammeLimit   = maxRetainedGuideProgrammes
 	scheduleSlotLimit             = maxScheduleSlots
+	inflightScheduleLimit         = maxInflightScheduleCalls
 )
 
 // Provider is the sdk.LiveSourceProvider for one live Library: an M3U
@@ -94,12 +99,13 @@ type scheduleCacheEntry struct {
 }
 
 type scheduleCall struct {
-	done     chan struct{}
-	cancel   context.CancelFunc
-	waiters  int
-	finished bool
-	slots    []sdk.ScheduleSlot
-	err      error
+	done        chan struct{}
+	cancel      context.CancelFunc
+	waiters     int
+	finished    bool
+	invalidated bool
+	slots       []sdk.ScheduleSlot
+	err         error
 }
 
 var _ sdk.LiveSourceProvider = (*Provider)(nil)
@@ -184,6 +190,11 @@ func (p *Provider) refresh(ctx context.Context) (*lineup, error) {
 	p.current = l
 	p.lineupGeneration++
 	p.scheduleCache = nil
+	for key, call := range p.scheduleInflight {
+		delete(p.scheduleInflight, key)
+		call.invalidated = true
+		call.cancel()
+	}
 	p.mu.Unlock()
 	return l, nil
 }
@@ -378,7 +389,10 @@ func (p *Provider) sharedSchedule(
 	l *lineup,
 	window sdk.ScheduleWindow,
 ) ([]sdk.ScheduleSlot, error) {
-	slots, cached, call, workContext := p.beginSchedule(ctx, key)
+	slots, cached, call, workContext, err := p.beginSchedule(ctx, key)
+	if err != nil {
+		return nil, err
+	}
 	if cached {
 		return slots, nil
 	}
@@ -393,20 +407,26 @@ func (p *Provider) sharedSchedule(
 func (p *Provider) beginSchedule(
 	ctx context.Context,
 	key scheduleKey,
-) ([]sdk.ScheduleSlot, bool, *scheduleCall, context.Context) {
+) ([]sdk.ScheduleSlot, bool, *scheduleCall, context.Context, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if key.generation != p.lineupGeneration {
+		return nil, false, nil, nil, errScheduleInvalidated
+	}
 	if slots, ok := p.cachedScheduleLocked(key); ok {
-		return slots, true, nil, nil
+		return slots, true, nil, nil, nil
 	}
 	if call := p.scheduleInflight[key]; call != nil {
 		call.waiters++
-		return nil, false, call, nil
+		return nil, false, call, nil, nil
+	}
+	if len(p.scheduleInflight) >= inflightScheduleLimit {
+		return nil, false, nil, nil, errGuideResourceLimit
 	}
 	workContext, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	call := &scheduleCall{done: make(chan struct{}), cancel: cancel, waiters: 1}
 	p.scheduleInflight[key] = call
-	return nil, false, call, workContext
+	return nil, false, call, workContext, nil
 }
 
 func (p *Provider) runScheduleWhenReady(
@@ -421,7 +441,11 @@ func (p *Provider) runScheduleWhenReady(
 		p.runSchedule(ctx, key, call, l, window)
 	case <-ctx.Done():
 		p.mu.Lock()
-		call.err, call.finished = ctx.Err(), true
+		call.err = ctx.Err()
+		if call.invalidated {
+			call.err = errScheduleInvalidated
+		}
+		call.finished = true
 		close(call.done)
 		p.mu.Unlock()
 	}
@@ -450,11 +474,16 @@ func (p *Provider) runSchedule(
 	call.cancel()
 
 	p.mu.Lock()
-	call.slots, call.err, call.finished = slots, err, true
 	active := p.scheduleInflight[key] == call
 	if active {
 		delete(p.scheduleInflight, key)
+		call.slots, call.err = slots, err
+	} else if call.invalidated {
+		// A lineup refresh removed and canceled this generation. Even if the
+		// fetch raced cancellation and completed, never return its stale slots.
+		call.err = errScheduleInvalidated
 	}
+	call.finished = true
 	if active && err == nil && p.lineupGeneration == key.generation {
 		p.scheduleCache = &scheduleCacheEntry{
 			key: key, expires: p.now().Add(p.scheduleCacheTTL), slots: slots,
@@ -522,7 +551,7 @@ func (p *Provider) loadSchedule(ctx context.Context, l *lineup, window sdk.Sched
 		before: map[string]xmltv.Programme{}, after: map[string]time.Time{},
 		exactGuideIDs: map[string]bool{}, relevant: map[string]bool{},
 	}
-	if err := xmltv.Parse(r, xmltv.Handler{Channel: g.channel, Programme: g.programme}); err != nil {
+	if err := xmltv.ParseContext(ctx, r, xmltv.Handler{Channel: g.channel, Programme: g.programme}); err != nil {
 		if errors.Is(err, errTooLarge) {
 			return nil, &fetchError{document: "guide", cause: err}
 		}
@@ -552,7 +581,10 @@ type guideReadError struct {
 func (e *guideReadError) Error() string { return "livetv: reading the guide failed" }
 func (e *guideReadError) Unwrap() error { return e.cause }
 
-var errGuideResourceLimit = errors.New("livetv: guide exceeds resource limits")
+var (
+	errGuideResourceLimit  = errors.New("livetv: guide exceeds resource limits")
+	errScheduleInvalidated = errors.New("livetv: schedule invalidated by lineup refresh")
+)
 
 // guideReader returns a reader over the guide, decompressing gzip within
 // MaxGuideDecodedBytes.
@@ -617,6 +649,9 @@ type guideCollector struct {
 }
 
 func (g *guideCollector) channel(c xmltv.Channel) error {
+	if err := g.ctx.Err(); err != nil {
+		return err
+	}
 	if len(g.lineup.byGuideID[c.ID]) > 0 {
 		if err := g.markRelevant(c.ID); err != nil {
 			return err

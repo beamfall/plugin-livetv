@@ -3,6 +3,7 @@ package xmltv
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"errors"
 	"io"
 	"os"
@@ -12,6 +13,49 @@ import (
 	"time"
 	"unicode/utf8"
 )
+
+type cancelAfterRead struct {
+	cancel context.CancelFunc
+	reader io.Reader
+}
+
+func (reader *cancelAfterRead) Read(buffer []byte) (int, error) {
+	if len(buffer) > 256 {
+		buffer = buffer[:256]
+	}
+	count, err := reader.reader.Read(buffer)
+	reader.cancel()
+	return count, err
+}
+
+func TestParseContextCancelsChannelOnlyGuideMidElement(t *testing.T) {
+	preCanceled, stop := context.WithCancel(context.Background())
+	stop()
+	if err := ParseContext(preCanceled, strings.NewReader("<tv/>"), Handler{}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("pre-canceled ParseContext error = %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	doc := `<tv><channel id="large"><display-name>` + strings.Repeat("x", 1<<20) + `</display-name></channel></tv>`
+	err := ParseContext(ctx, &cancelAfterRead{cancel: cancel, reader: strings.NewReader(doc)}, Handler{Channel: func(Channel) error {
+		t.Fatal("canceled parser emitted a channel")
+		return nil
+	}})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("ParseContext error = %v, want context.Canceled", err)
+	}
+}
+
+func BenchmarkParseOversizedScalar(b *testing.B) {
+	doc := `<tv><programme start="20260101000000" channel="a"><title>` + strings.Repeat("x", 1<<20) + `</title></programme></tv>`
+	b.ReportAllocs()
+	b.SetBytes(int64(len(doc)))
+	for b.Loop() {
+		if err := Parse(strings.NewReader(doc), Handler{Programme: func(Programme) error { return nil }}); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
 
 func parseFixture(t *testing.T) ([]Channel, []Programme) {
 	t.Helper()

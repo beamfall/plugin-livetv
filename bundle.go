@@ -22,7 +22,7 @@ const ID sdk.ID = "livetv"
 func Bundle() sdk.Bundle {
 	return sdk.Bundle{
 		ID:               ID,
-		Version:          "0.0.4",
+		Version:          "0.0.1",
 		SDKFloor:         "0.4.7",
 		SDKCeiling:       "0.4.7",
 		DisplayName:      sdk.LocaleString{"en": "Live TV", "fr": "TV en direct"},

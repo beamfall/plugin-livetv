@@ -3,6 +3,9 @@
 # release. The SDK resolves from the tagged go.mod requirement.
 name: conformance
 
+permissions:
+  contents: read
+
 on:
   push:
     branches: [main]

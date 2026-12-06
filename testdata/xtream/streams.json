@@ -1,0 +1,5 @@
+[
+  {"num":1,"name":"Synthetic News","stream_type":"live","stream_id":100,"epg_channel_id":"synthetic.news","category_id":"1","stream_icon":"https://media.example/news.png"},
+  {"num":"2","name":"Synthetic Sport","stream_type":"live","stream_id":"200","epg_channel_id":"synthetic.sport","category_id":"2"},
+  {"num":3,"name":"Not Live","stream_type":"movie","stream_id":300,"category_id":"1"}
+]

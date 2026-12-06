@@ -8,11 +8,11 @@ The Live TV plugin adds live channels to
 [Beamfall Core](https://github.com/beamfall/core) from sources you already
 have: M3U playlists and XMLTV programme guides.
 
-**Status: M3U and XMLTV only.** The plugin supplies live channels and their
-guide to core through the plugin SDK's live source seam (ADR-0244). Xtream
-accounts are tracked in [#10](https://github.com/beamfall/plugin-livetv/issues/10);
-they are not implemented today. Core compilation, secure configuration and the
-owner setup flow are tracked in
+**Status: M3U/XMLTV playback plus an owner-authorized Xtream-compatible
+catalogue/guide foundation.** The plugin supplies live channels and guides to
+core through the plugin SDK's live source seam (ADR-0244). Xtream stream open
+remains fail-closed pending the secret-bearing host transport described below.
+Core compilation, secure configuration and the owner setup flow are tracked in
 [core#239](https://github.com/beamfall/core/issues/239) and
 [web#59](https://github.com/beamfall/web/issues/59).
 
@@ -41,6 +41,34 @@ Addresses and header values can carry credentials. `Config` redacts them in
 every format, JSON and log output, and errors from the provider never include
 them.
 
+### Owner-authorized Xtream-compatible accounts
+
+`NewXtreamProvider` accepts only a public HTTPS endpoint and an account the
+owner explicitly attests they are authorized to use. Beamfall supplies no
+providers, catalogues, credentials or discovery. The connector implements the
+widely deployed compatibility shapes for account status, live categories,
+live streams and same-origin XMLTV; it does not represent those shapes as an
+official or trusted authority.
+
+Every document goes through Core's public-only SSRF/DNS-rebinding gate with an
+exact final-URL check, deadline and byte cap. JSON depth, categories, streams,
+strings, active requests, concurrent guide buffers/parsers and total work are bounded. The
+compatibility API has no trustworthy portable pagination contract, so the
+connector accepts one capped catalogue document and rejects excess items rather
+than inventing page semantics. Stable opaque locators use
+a non-secret account namespace plus upstream stream ID, so category, order and
+display-name changes do not detach state. Private provenance records the closed
+`owner-authorized-account` basis without inventing worldwide or redistribution
+rights, and is not projected as authoritative SDK metadata.
+
+The protocol places username and password in the live path. The current
+URL-only `sdk.LiveOrigin` cannot prove that every host transport diagnostic and
+receipt redacts those path segments. `Resolve` therefore revalidates account
+status and expiry but returns `ErrXtreamStreamUnsupported` with an empty origin;
+it never constructs the credential-bearing path. LAN/private endpoints,
+catch-up and DRM remain unsupported until their owning Core/SDK contracts can
+preserve the security and rights capability end to end.
+
 ## Source coverage and rights boundary
 
 Beamfall can bundle connector code and synthetic conformance fixtures. It does
@@ -53,7 +81,7 @@ catalogue.
 | --- | --- | --- |
 | Owner M3U + XMLTV | Implemented in this plugin; Core setup is pending | User supplies authorized endpoints and secret headers |
 | HDHomeRun / TVHeadend / DVB backend | Not implemented ([#9](https://github.com/beamfall/plugin-livetv/issues/9)) | Bundle the connector; user connects owned hardware/backend through a device-bound LAN grant |
-| Xtream-compatible account | Not implemented ([#10](https://github.com/beamfall/plugin-livetv/issues/10)) | User connects an account they are authorized to use; Beamfall supplies no providers or lists |
+| Xtream-compatible account | Bounded catalogue/XMLTV foundation; stream open blocked on a secret-bearing host transport ([#10](https://github.com/beamfall/plugin-livetv/issues/10)) | User connects an account they are authorized to use; Beamfall supplies no providers or lists |
 | Official broadcaster / FAST | Generic M3U works when the owner has an endpoint; provenance/rights fields are missing ([#11](https://github.com/beamfall/plugin-livetv/issues/11)) | Bundle only metadata/endpoints explicitly licensed for redistribution; otherwise user-connected |
 | Catch-up | Not represented by the SDK ([#11](https://github.com/beamfall/plugin-livetv/issues/11)) | Programme-bound replay window and tune-time origin; never arbitrary URL rewriting |
 | Geo/auth/DRM protected | Basic/headers only; no DRM contract | Enforce declared boundaries and use a supported licensed flow, or fail clearly; never bypass protection |

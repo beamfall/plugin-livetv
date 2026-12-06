@@ -48,6 +48,17 @@ fields SHALL NOT escape the response byte/depth budget.
 - **THEN** the whole refresh fails with a redacted resource-limit error and no
   partial lineup replaces the previous snapshot
 
+### Requirement: Catalogue pagination is not guessed
+
+The compatibility API defines no trustworthy portable pagination semantics.
+The connector SHALL consume one bounded catalogue response and reject excess
+items rather than guess page parameters that could skip or duplicate sources.
+
+#### Scenario: Catalogue exceeds the single-response item cap
+
+- **WHEN** the response contains more live streams than the connector cap
+- **THEN** refresh fails instead of requesting undocumented pages
+
 ### Requirement: Only live sources receive stable opaque identities
 
 The connector SHALL accept only closed live stream records with a positive
@@ -77,17 +88,28 @@ contain no endpoint, username, password, stream URL or reversible upstream ID.
 
 ### Requirement: Tuning revalidates authorization and fails unsupported paths closed
 
-The connector SHALL recheck account active/expiry state at tune time and build
-the credential-bearing public HTTPS live URL only in a redacted
-`sdk.LiveOrigin`. It SHALL not persist that URL. Unknown/removed streams,
-expired accounts, unsupported output formats, catch-up and protected playback
-SHALL return no origin. A private/LAN origin SHALL remain unsupported until the
-same pinned capability survives stream open.
+The connector SHALL recheck account active/expiry state at tune time. Because
+the compatibility protocol places credentials in the stream path, the current
+URL-only `sdk.LiveOrigin` SHALL NOT be used: resolution SHALL fail closed until
+the host owns a structured request that redacts the path through open,
+diagnostics and receipts. No credential-bearing URL SHALL be constructed or
+persisted.
 
 #### Scenario: Account expires after lineup refresh
 
 - **WHEN** tune-time account status is expired
 - **THEN** resolution returns an empty origin and an expiry error
+
+### Requirement: Unsupported origins return no URL
+
+Unknown or removed streams, expired accounts, unsupported output formats,
+catch-up and protected playback SHALL return no origin. A private or LAN origin
+SHALL remain unsupported until the same pinned capability survives stream open.
+
+#### Scenario: Live output format is unsupported
+
+- **WHEN** the account offers no closed supported live format
+- **THEN** the connector returns an empty origin and an unsupported error
 
 ### Requirement: XMLTV mapping does not widen the account grant
 

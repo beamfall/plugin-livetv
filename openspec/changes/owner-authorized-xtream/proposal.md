@@ -20,8 +20,9 @@ boundary than ordinary display metadata.
   mismatch.
 - Derive stable opaque source identities from a non-secret account namespace
   and upstream stream ID, independent of order and category changes.
-- Revalidate account status and expiry at tune time and construct the
-  credential-bearing live URL only in the redacted `sdk.LiveOrigin`.
+- Revalidate account status and expiry at tune time, but fail stream resolution
+  closed until the host owns a structured request whose credential-bearing path
+  is redacted through connection, receipt and diagnostics.
 - Map the account XMLTV document through existing bounded guide parsing.
 - Retain closed private provenance/rights metadata without claiming catalogue
   redistribution rights or projecting fields absent from the current SDK.

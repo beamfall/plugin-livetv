@@ -5,6 +5,7 @@ package xmltv
 
 import (
 	"bufio"
+	"context"
 	"encoding/xml"
 	"errors"
 	"fmt"
@@ -71,7 +72,17 @@ type Handler struct {
 // XML is an error. Documents declared as ISO-8859-1 or US-ASCII are accepted
 // as well as UTF-8.
 func Parse(r io.Reader, h Handler) error {
-	d := xml.NewDecoder(newChunkXMLReader(r))
+	return ParseContext(context.Background(), r, h)
+}
+
+// ParseContext is Parse with cancellation observed while the decoder reads,
+// including channel-only documents and oversized elements that have not yet
+// reached a callback.
+func ParseContext(ctx context.Context, r io.Reader, h Handler) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	d := xml.NewDecoder(newChunkXMLReader(contextReader{ctx: ctx, reader: r}))
 	d.CharsetReader = charsetReader
 	for {
 		tok, err := d.Token()
@@ -96,6 +107,22 @@ func Parse(r io.Reader, h Handler) error {
 			}
 		}
 	}
+}
+
+type contextReader struct {
+	ctx    context.Context
+	reader io.Reader
+}
+
+func (reader contextReader) Read(buffer []byte) (int, error) {
+	if err := reader.ctx.Err(); err != nil {
+		return 0, err
+	}
+	count, err := reader.reader.Read(buffer)
+	if contextErr := reader.ctx.Err(); contextErr != nil {
+		return count, contextErr
+	}
+	return count, err
 }
 
 type rawChannel struct {

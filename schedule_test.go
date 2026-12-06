@@ -556,6 +556,25 @@ func TestScheduleInternalCancellationPaths(t *testing.T) {
 	call.finished = true
 	p.abandonSchedule(key, call)
 
+	queued := &scheduleCall{done: make(chan struct{}), invalidated: true}
+	p.scheduleWorkTokens <- struct{}{}
+	cancelled, cancelQueued := context.WithCancel(context.Background())
+	cancelQueued()
+	p.runScheduleWhenReady(cancelled, key, queued, nil, testWindow)
+	<-p.scheduleWorkTokens
+	if !queued.finished || !errors.Is(queued.err, errScheduleInvalidated) {
+		t.Fatalf("invalidated queued call = finished %v, error %v", queued.finished, queued.err)
+	}
+
+}
+
+func TestGuideCollectorChannelCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	collector := guideCollector{ctx: ctx}
+	if err := collector.channel(xmltv.Channel{}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled channel callback error = %v", err)
+	}
 }
 
 func TestScheduleBoundsAggregateOutputAcrossDuplicateSources(t *testing.T) {
@@ -852,6 +871,75 @@ func TestScheduleBoundsDistinctWorkAndCancelsWhileWaitingForAToken(t *testing.T)
 	waitForScheduleIdle(t, p)
 }
 
+func TestScheduleBoundsQueuedDistinctWindowsButStillCoalesces(t *testing.T) {
+	old := inflightScheduleLimit
+	inflightScheduleLimit = 1
+	t.Cleanup(func() { inflightScheduleLimit = old })
+	f := newBlockingGuideFetcher(t)
+	p, err := NewProvider(secretConfig(), f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.Lineup(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	first := make(chan error, 1)
+	go func() {
+		_, err := p.Schedule(context.Background(), testWindow)
+		first <- err
+	}()
+	<-f.started
+
+	distinct := sdk.ScheduleWindow{From: testWindow.From.Add(time.Nanosecond), To: testWindow.To}
+	if slots, err := p.Schedule(context.Background(), distinct); slots != nil || !errors.Is(err, errGuideResourceLimit) {
+		t.Fatalf("excess distinct window = %v, %v; want resource limit", slots, err)
+	}
+	joined := make(chan error, 1)
+	go func() {
+		_, err := p.Schedule(context.Background(), testWindow)
+		joined <- err
+	}()
+	waitForScheduleWaiters(t, p, 2)
+	close(f.release)
+	if err := <-first; err != nil {
+		t.Fatal(err)
+	}
+	if err := <-joined; err != nil {
+		t.Fatal(err)
+	}
+	if got := f.calls(); got != 1 {
+		t.Fatalf("guide fetches = %d, want one admitted coalesced call", got)
+	}
+}
+
+func TestLineupRefreshCancelsInflightOldGeneration(t *testing.T) {
+	f := newBlockingGuideFetcher(t)
+	p, err := NewProvider(secretConfig(), f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.Lineup(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	oldSchedule := make(chan error, 1)
+	go func() {
+		_, err := p.Schedule(context.Background(), testWindow)
+		oldSchedule <- err
+	}()
+	<-f.started
+	if _, err := p.Lineup(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-oldSchedule; !errors.Is(err, errScheduleInvalidated) {
+		t.Fatalf("old-generation schedule error = %v, want invalidated", err)
+	}
+	waitForScheduleIdle(t, p)
+	close(f.release)
+	if _, err := p.Schedule(context.Background(), testWindow); err != nil {
+		t.Fatalf("new generation schedule: %v", err)
+	}
+}
+
 func TestScheduleCacheExpiresAndLineupRefreshInvalidatesIt(t *testing.T) {
 	f := newBlockingGuideFetcher(t)
 	close(f.release)
@@ -877,5 +965,21 @@ func TestScheduleCacheExpiresAndLineupRefreshInvalidatesIt(t *testing.T) {
 	}
 	if _, err := p.Schedule(context.Background(), testWindow); err != nil || f.calls() != 3 {
 		t.Fatalf("refreshed lineup cache = %v, calls %d", err, f.calls())
+	}
+}
+
+func BenchmarkScheduleJoinInFlight(b *testing.B) {
+	key := scheduleKey{generation: 1, from: testWindow.From, to: testWindow.To}
+	call := &scheduleCall{done: make(chan struct{}), waiters: 1}
+	p := &Provider{scheduleInflight: map[scheduleKey]*scheduleCall{key: call}}
+	b.ReportAllocs()
+	for b.Loop() {
+		_, cached, joined, workContext, err := p.beginSchedule(context.Background(), key)
+		if err != nil || cached || joined != call || workContext != nil {
+			b.Fatalf("join = cached %v call %p context %v error %v", cached, joined, workContext, err)
+		}
+		p.mu.Lock()
+		call.waiters--
+		p.mu.Unlock()
 	}
 }

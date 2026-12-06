@@ -1,6 +1,8 @@
 # Define lawful provider-neutral live source provenance
 
 Ticket: plugin-livetv #11. Related follow-ups: #9, #10 and #12.
+Core integration and directory: core #239 and #240. Owner web flow: web #59. Free-tier boundary:
+cloud #70.
 
 ## Why
 

@@ -1,6 +1,6 @@
 # AGENTS.md — Beamfall Live TV
 
-Live TV plugin for [Beamfall Core](https://github.com/beamfall/core). Live channels from M3U playlists, Xtream Codes accounts and XMLTV guides.
+Live TV plugin for [Beamfall Core](https://github.com/beamfall/core). Current support is live channels from owner-supplied M3U playlists and XMLTV guides; Xtream and LAN tuner connectors are tracked work, not implemented capabilities.
 
 > **This file is canonical.** `CLAUDE.md` is a symlink to it — edit `AGENTS.md`, never maintain a
 > second copy.

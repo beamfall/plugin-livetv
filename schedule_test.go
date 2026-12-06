@@ -557,11 +557,15 @@ func TestScheduleInternalCancellationPaths(t *testing.T) {
 	p.abandonSchedule(key, call)
 
 	queued := &scheduleCall{done: make(chan struct{}), invalidated: true}
-	p.scheduleWorkTokens <- struct{}{}
+	for range cap(p.scheduleWorkTokens) {
+		p.scheduleWorkTokens <- struct{}{}
+	}
 	cancelled, cancelQueued := context.WithCancel(context.Background())
 	cancelQueued()
 	p.runScheduleWhenReady(cancelled, key, queued, nil, testWindow)
-	<-p.scheduleWorkTokens
+	for range cap(p.scheduleWorkTokens) {
+		<-p.scheduleWorkTokens
+	}
 	if !queued.finished || !errors.Is(queued.err, errScheduleInvalidated) {
 		t.Fatalf("invalidated queued call = finished %v, error %v", queued.finished, queued.err)
 	}

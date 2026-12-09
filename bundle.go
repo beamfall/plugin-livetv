@@ -23,8 +23,9 @@ func Bundle() sdk.Bundle {
 	return sdk.Bundle{
 		ID:               ID,
 		Version:          "0.0.1",
-		SDKFloor:         "0.4.7",
-		SDKCeiling:       "0.6.0",
+		SDKFloor:         "0.7.0",
+		SDKCeiling:       "0.7.0",
+		PlayerSpecs:      playerSpecs(),
 		DisplayName:      sdk.LocaleString{"en": "Live TV", "fr": "TV en direct"},
 		MediaLabel:       sdk.LocaleString{"en": "Channel", "fr": "Chaîne"},
 		MediaClasses:     []string{"video"},

@@ -91,3 +91,25 @@ foundation-only identifiers, not an activation-ready trust boundary.
 - **WHEN** Core has not yet supplied keyed opaque source identities
 - **THEN** no production bundle, configuration or registry composes the
   TVHeadend connector
+
+### Requirement: Credentials follow a matching identity probe
+
+The connector SHALL send its server-information probe without credentials and
+SHALL send credentials only after that probe matched the recorded identity.
+
+#### Scenario: A different host holds the pinned address
+
+- **WHEN** the server-information probe reports an identity other than the recorded one
+- **THEN** the connector fails with an identity error and no request carried the credentials
+
+### Requirement: The server identity is a LAN trust boundary only
+
+The recorded server identity SHALL be documented as built from public,
+unauthenticated server-information fields. It detects an accidental replacement
+of the device at the pinned address, not a malicious host that copies those
+fields, and plain-HTTP endpoints carry credentials in cleartext on the LAN.
+
+#### Scenario: A copied identity on the pinned address
+
+- **WHEN** a host on the pinned address reports the same public identity fields
+- **THEN** the connector treats it as the bound device, as the owner's LAN trust allows

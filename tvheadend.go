@@ -159,7 +159,7 @@ func (p *TVHeadendProvider) Lineup(ctx context.Context) ([]sdk.LiveSource, error
 	}
 	var grid tvhChannelGrid
 	gridPath := "/api/channel/grid?start=0&limit=" + strconv.Itoa(sdk.MaxLineupSources+1)
-	if err := p.fetchJSON(ctx, gridPath, MaxTVHeadendChannelGridBytes, &grid); err != nil {
+	if err := p.fetchJSON(ctx, gridPath, MaxTVHeadendChannelGridBytes, &grid, true); err != nil {
 		return nil, err
 	}
 	if grid.Total < 0 || grid.Total > sdk.MaxLineupSources || len(grid.Entries) != grid.Total || len(grid.Entries) > sdk.MaxLineupSources {
@@ -245,7 +245,7 @@ func (p *TVHeadendProvider) DeviceStatus(ctx context.Context) (LANDeviceStatus, 
 
 func (p *TVHeadendProvider) serverInfo(ctx context.Context) (tvhServerInfo, error) {
 	var info tvhServerInfo
-	if err := p.fetchJSON(ctx, "/api/serverinfo", MaxTVHeadendServerInfoBytes, &info); err != nil {
+	if err := p.fetchJSON(ctx, "/api/serverinfo", MaxTVHeadendServerInfoBytes, &info, false); err != nil {
 		return tvhServerInfo{}, err
 	}
 	if len(info.Capabilities) > MaxTVHeadendCapabilities {
@@ -264,7 +264,10 @@ func (p *TVHeadendProvider) serverInfo(ctx context.Context) (tvhServerInfo, erro
 	return info, nil
 }
 
-func (p *TVHeadendProvider) fetchJSON(ctx context.Context, requestPath string, maxBytes int64, dst any) error {
+// fetchJSON fetches one bounded document. The identity probe is sent without
+// credentials so a host that has taken over the pinned address never receives
+// them; authenticated requests are made only after that probe matched.
+func (p *TVHeadendProvider) fetchJSON(ctx context.Context, requestPath string, maxBytes int64, dst any, authenticated bool) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -282,8 +285,9 @@ func (p *TVHeadendProvider) fetchJSON(ctx context.Context, requestPath string, m
 	case <-requestContext.Done():
 		return requestContext.Err()
 	}
-	request := LANDeviceRequest{
-		Path: requestPath, Headers: cloneHeaders(map[string]string{"Authorization": p.authorization}), MaxBytes: maxBytes,
+	request := LANDeviceRequest{Path: requestPath, MaxBytes: maxBytes}
+	if authenticated {
+		request.Headers = cloneHeaders(map[string]string{"Authorization": p.authorization})
 	}
 	document, err := p.transport.FetchDeviceDocument(requestContext, request)
 	if ctxErr := requestContext.Err(); ctxErr != nil {
@@ -315,12 +319,16 @@ func validTVHUUID(value string) bool {
 	return err == nil
 }
 
+// maxTVHChannelNumberBytes matches the HDHomeRun GuideNumber bound.
+const maxTVHChannelNumberBytes = 64
+
 func tvhChannelNumber(number json.Number) (string, error) {
 	if number == "" || number == "0" {
 		return "", nil
 	}
 	value, err := number.Float64()
-	if err != nil || value < 0 || value > 1_000_000 || strings.ContainsAny(number.String(), "eE") {
+	if len(number) > maxTVHChannelNumberBytes || err != nil || value < 0 || value > 1_000_000 ||
+		strings.ContainsAny(number.String(), "eE") {
 		return "", ErrTVHeadendResourceLimit
 	}
 	return number.String(), nil

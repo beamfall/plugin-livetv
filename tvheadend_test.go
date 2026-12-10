@@ -156,7 +156,11 @@ func TestTVHeadendLineupStatusAndFailClosedResolve(t *testing.T) {
 	}
 	credential := "Basic " + base64.StdEncoding.EncodeToString([]byte(tvhUsername+":"+tvhPassword))
 	for i, request := range transport.requests {
-		if request.Path != wantPaths[i] || request.Headers["Authorization"] != credential {
+		wantCredential := credential
+		if request.Path == "/api/serverinfo" {
+			wantCredential = "" // the identity probe never carries credentials
+		}
+		if request.Path != wantPaths[i] || request.Headers["Authorization"] != wantCredential {
 			t.Fatalf("request %d = %+v", i, request)
 		}
 	}
@@ -560,7 +564,7 @@ func TestTVHeadendEmptyChannelNumberAndActiveRequestDeadline(t *testing.T) {
 	provider := newTVHProvider(t, transport)
 	ctx, cancel := context.WithTimeout(context.Background(), time.Millisecond)
 	defer cancel()
-	if err := provider.fetchJSON(ctx, "/api/serverinfo", MaxTVHeadendServerInfoBytes, &tvhServerInfo{}); !errors.Is(err, context.DeadlineExceeded) {
+	if err := provider.fetchJSON(ctx, "/api/serverinfo", MaxTVHeadendServerInfoBytes, &tvhServerInfo{}, false); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("active deadline err = %v", err)
 	}
 
@@ -570,7 +574,7 @@ func TestTVHeadendEmptyChannelNumberAndActiveRequestDeadline(t *testing.T) {
 	}
 	queuedCtx, queuedCancel := context.WithTimeout(context.Background(), time.Millisecond)
 	defer queuedCancel()
-	if err := provider.fetchJSON(queuedCtx, "/api/serverinfo", MaxTVHeadendServerInfoBytes, &tvhServerInfo{}); !errors.Is(err, context.DeadlineExceeded) {
+	if err := provider.fetchJSON(queuedCtx, "/api/serverinfo", MaxTVHeadendServerInfoBytes, &tvhServerInfo{}, false); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("queued cancellation err = %v", err)
 	}
 
@@ -578,7 +582,7 @@ func TestTVHeadendEmptyChannelNumberAndActiveRequestDeadline(t *testing.T) {
 	for range maxTVHeadendInflight {
 		provider.inflight <- struct{}{}
 	}
-	if err := provider.fetchJSON(context.Background(), "/api/serverinfo", MaxTVHeadendServerInfoBytes, &tvhServerInfo{}); !errors.Is(err, ErrTVHeadendResourceLimit) {
+	if err := provider.fetchJSON(context.Background(), "/api/serverinfo", MaxTVHeadendServerInfoBytes, &tvhServerInfo{}, false); !errors.Is(err, ErrTVHeadendResourceLimit) {
 		t.Fatalf("inflight limit err = %v", err)
 	}
 }

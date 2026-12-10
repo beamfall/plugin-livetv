@@ -91,6 +91,11 @@ func NewLANDeviceBinding(rawEndpoint string, pinnedAddress netip.Addr) (LANDevic
 	if err != nil || !address.IsValid() || !address.IsPrivate() || address.IsLoopback() || address.IsLinkLocalUnicast() {
 		return LANDeviceBinding{}, ErrInvalidLANDeviceBinding
 	}
+	// An IP-literal endpoint must name the pinned address, so the Host header
+	// and the connected peer cannot disagree.
+	if literal, parseErr := netip.ParseAddr(endpoint.Hostname()); parseErr == nil && literal.Unmap() != address {
+		return LANDeviceBinding{}, ErrInvalidLANDeviceBinding
+	}
 	return LANDeviceBinding{endpoint: endpoint, pinnedAddress: address}, nil
 }
 
@@ -145,6 +150,9 @@ func (b LANDeviceBinding) acceptsReceipt(receipt LANDeviceReceipt, requestPath s
 // the endpoint host or its already-pinned literal address. Resolve still fails
 // unsupported until Core carries the binding through the actual stream open.
 func (b LANDeviceBinding) allowsStream(raw string) bool {
+	if !b.valid() {
+		return false
+	}
 	u, err := url.Parse(raw)
 	escapedPath := ""
 	if u != nil {
@@ -159,7 +167,7 @@ func (b LANDeviceBinding) allowsStream(raw string) bool {
 	if address, parseErr := netip.ParseAddr(u.Hostname()); parseErr == nil {
 		hostMatches = address.Unmap() == b.pinnedAddress
 	}
-	return b.valid() && hostMatches
+	return hostMatches
 }
 
 func (b LANDeviceBinding) String() string {

@@ -340,7 +340,7 @@ func (p *HDHomeRunProvider) fetchJSON(ctx context.Context, path string, maxBytes
 	case <-requestContext.Done():
 		return requestContext.Err()
 	}
-	document, err := p.transport.FetchDeviceDocument(requestContext, path, maxBytes)
+	document, err := p.transport.FetchDeviceDocument(requestContext, LANDeviceRequest{Path: path, MaxBytes: maxBytes})
 	if ctxErr := requestContext.Err(); ctxErr != nil {
 		return ctxErr
 	}

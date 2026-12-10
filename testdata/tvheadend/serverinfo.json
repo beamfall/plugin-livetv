@@ -1,0 +1,7 @@
+{
+  "sw_version": "4.3-synthetic",
+  "api_version": 19,
+  "name": "Tvheadend",
+  "webroot": "",
+  "capabilities": ["tvadapters", "timeshift"]
+}

@@ -1,0 +1,23 @@
+{
+  "entries": [
+    {
+      "uuid": "11111111111111111111111111111111",
+      "enabled": true,
+      "name": "Synthetic News",
+      "number": 2.1
+    },
+    {
+      "uuid": "22222222222222222222222222222222",
+      "enabled": true,
+      "name": "Synthetic Sports",
+      "number": 7
+    },
+    {
+      "uuid": "33333333333333333333333333333333",
+      "enabled": false,
+      "name": "Synthetic Disabled",
+      "number": 99
+    }
+  ],
+  "total": 3
+}

@@ -21,7 +21,8 @@ The connector SHALL send the owner-configured username and password only in an
 Authorization header to the bound endpoint. Configuration, bindings, request
 headers, documents, receipts, providers and errors SHALL redact credentials,
 endpoints, addresses, identities and response bodies under fmt, JSON and
-structured logging.
+structured logging. Credentials MAY contain valid UTF-8 Unicode but SHALL NOT
+contain control characters, and usernames SHALL NOT contain a colon.
 
 #### Scenario: An authenticated request fails
 
@@ -33,7 +34,8 @@ structured logging.
 The owner SHALL confirm a SHA-256 fingerprint of the server name, software
 version, API version and web root returned by `/api/serverinfo`. Lineup, status
 and resolve operations SHALL compare that fingerprint before and after their
-work and fail if it changes.
+work and fail if it changes. Empty, `/` and one trailing slash SHALL be
+canonicalized consistently; encoded or traversing web roots SHALL be rejected.
 
 #### Scenario: TVHeadend is replaced or upgraded during a lineup read
 
@@ -44,9 +46,9 @@ work and fail if it changes.
 
 The connector SHALL request one explicit channel-grid page no larger than the
 SDK lineup maximum plus one sentinel item. It SHALL reject a truncated or
-over-limit result, invalid UUIDs, duplicates, disabled entries and unbounded
-text. Stable opaque keys and locators SHALL derive from server identity and
-channel UUID and SHALL contain no endpoint, UUID or credential.
+over-limit result, invalid UUIDs, duplicates and unbounded text, and SHALL omit
+disabled entries. Stable opaque keys and locators SHALL derive from server
+identity and channel UUID and SHALL contain no endpoint, UUID or credential.
 
 #### Scenario: The server has too many visible channels
 

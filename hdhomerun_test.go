@@ -49,7 +49,8 @@ type lanCall struct {
 
 func (f *fakeLANTransport) Binding() LANDeviceBinding { return f.binding }
 
-func (f *fakeLANTransport) FetchDeviceDocument(ctx context.Context, path string, maxBytes int64) (LANDeviceDocument, error) {
+func (f *fakeLANTransport) FetchDeviceDocument(ctx context.Context, request LANDeviceRequest) (LANDeviceDocument, error) {
+	path, maxBytes := request.Path, request.MaxBytes
 	f.mu.Lock()
 	f.calls = append(f.calls, lanCall{path, maxBytes})
 	f.active++

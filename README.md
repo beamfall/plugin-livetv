@@ -8,14 +8,14 @@ The Live TV plugin adds live channels to
 [Beamfall Core](https://github.com/beamfall/core) from sources you already
 have: M3U playlists and XMLTV programme guides.
 
-**Status: M3U/XMLTV, plus a dormant HDHomeRun connector foundation.** The
-plugin supplies M3U live channels and XMLTV guides through the plugin SDK's
-live source seam (ADR-0244). Core does not compose or configure the LAN
-foundation. Owner-only setup and a device-bound transport are tracked in
-[core#239](https://github.com/beamfall/core/issues/239), and activation remains
-blocked on keyed opaque source identities in
+**Status: M3U/XMLTV, plus dormant bounded HDHomeRun and TVHeadend connector
+foundations.** The plugin supplies M3U live channels and XMLTV guides through
+the plugin SDK's live source seam (ADR-0244). Core does not compose or
+configure either LAN foundation. Owner-only setup and a device-bound transport
+are tracked in [core#239](https://github.com/beamfall/core/issues/239), and
+activation remains blocked on keyed opaque source identities in
 [core#245](https://github.com/beamfall/core/issues/245). Xtream-compatible
-accounts and TVHeadend remain separate tracked work.
+accounts, LAN guide ingestion and complete tuning remain separate tracked work.
 
 ## How it works
 
@@ -67,7 +67,40 @@ closed with `ErrLANDeviceStreamUnsupported`, even for a valid cached channel.
 Core #239 must add a tune-open contract that carries the same device-bound
 capability through the actual connection before this connector can have an
 end-user activation path. The normal public-address egress gate remains
-unchanged. TVHeadend will use that provider-neutral seam in a later change.
+unchanged. The TVHeadend foundation below reuses that provider-neutral seam.
+
+### TVHeadend on the local network
+
+`NewTVHeadendProvider` implements the read-only subset of TVHeadend's official
+[JSON API](https://docs.tvheadend.org/documentation/development/json-api):
+`/api/serverinfo` and one explicitly bounded
+[`/api/channel/grid`](https://docs.tvheadend.org/documentation/development/json-api/api-description/channel)
+page. It does not use discovery, administer TVHeadend, access a raw DVB device
+or bundle channel data.
+
+Use a dedicated non-admin TVHeadend account with only the web-interface and
+streaming access needed for its assigned channels. Credentials support valid
+UTF-8 but reject control characters (and a colon in the username), are sent
+only in the bound request's Authorization header, and never enter a URL.
+
+The connector cannot relax the public fetcher's SSRF protection or open a
+socket. Core #239 must supply a `LANDeviceTransport` already bound to the
+owner-confirmed endpoint and one pinned private address. Each response is
+checked for redirects, final-URL changes and peer rebinding. A fingerprint of
+the documented server-info fields is checked before and after operations;
+software upgrades intentionally require owner reconfirmation. API bytes,
+channels, strings, request time and concurrency are bounded. Stable stored
+locators reveal no endpoint, channel UUID or credential, and disabled channels
+are omitted.
+
+TVHeadend documents temporary tickets as a relative path plus a short-lived
+secret, including through HTSP
+[`getTicket`](https://docs.tvheadend.org/documentation/development/htsp/client-to-server-rpc-methods#getticket).
+The current plugin SDK's `LiveOrigin` cannot preserve the pinned LAN capability
+through the stream open, so `Resolve` does not request a ticket and fails closed
+with `ErrLANDeviceStreamUnsupported`. Core #239 must add a same-capability
+ticket-and-open contract before this connector can have an end-user activation
+path. The normal public-address egress gate remains unchanged.
 
 ## Source coverage and rights boundary
 
@@ -80,7 +113,8 @@ not itself grant Beamfall permission to redistribute its address or catalogue.
 | --- | --- | --- |
 | Owner M3U + XMLTV | Implemented in this plugin; Core setup is pending | User supplies authorized endpoints and secret headers |
 | HDHomeRun | Dormant bounded foundation; no Core composition or stream resolution ([#9](https://github.com/beamfall/plugin-livetv/issues/9)) | User connects owned hardware through a device-bound LAN grant |
-| TVHeadend / other DVR or DVB backend | Not implemented ([#9](https://github.com/beamfall/plugin-livetv/issues/9)) | Bundle the connector; user connects an owned backend through a device-bound LAN grant |
+| TVHeadend | Dormant bounded foundation; no Core composition or stream resolution ([#9](https://github.com/beamfall/plugin-livetv/issues/9)) | User connects an owned backend through a device-bound LAN grant |
+| Other DVR or DVB backend | Not implemented ([#9](https://github.com/beamfall/plugin-livetv/issues/9)) | Bundle the connector; user connects an owned backend through a device-bound LAN grant |
 | Xtream-compatible account | Not implemented ([#10](https://github.com/beamfall/plugin-livetv/issues/10)) | User connects an account they are authorized to use; Beamfall supplies no providers or lists |
 | Official broadcaster / FAST | Generic M3U works when the owner has an endpoint; provenance/rights fields are missing ([#11](https://github.com/beamfall/plugin-livetv/issues/11)) | Bundle only metadata/endpoints explicitly licensed for redistribution; otherwise user-connected |
 | Catch-up | Not represented by the SDK ([#11](https://github.com/beamfall/plugin-livetv/issues/11)) | Programme-bound replay window and tune-time origin; never arbitrary URL rewriting |

@@ -6,9 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/netip"
 	"net/url"
 	"path"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -16,53 +18,98 @@ import (
 
 const maxLANDeviceEndpointBytes = 2048
 
-// LANDeviceTransport is an owner-approved, device-bound network capability.
-// Core constructs one only after its owner setup flow has pinned endpoint to
-// one private address. The implementation must connect to PinnedAddress on
-// every request, send the configured HTTP Host, and refuse proxies,
-// redirects, DNS re-resolution and connection reuse across bindings.
-//
-// This deliberately differs from Fetcher: Fetcher remains public-address-only.
-// A plugin cannot turn an arbitrary URL into a LAN grant; it can only request
-// one relative API path from the already-bound capability it was given.
+// LANDeviceTransport is an owner-approved network capability bound by Core to
+// one endpoint and private address. Implementations must connect directly to
+// PinnedAddress for every request, preserve the configured HTTP Host, disable
+// proxies and redirects, and never re-resolve the endpoint or reuse a
+// connection from another binding. This does not change Fetcher's public-only
+// SSRF policy.
 type LANDeviceTransport interface {
 	Binding() LANDeviceBinding
-	FetchDeviceDocument(ctx context.Context, path string, maxBytes int64) (LANDeviceDocument, error)
+	FetchDeviceDocument(context.Context, LANDeviceRequest) (LANDeviceDocument, error)
 }
 
-// LANDeviceBinding describes the non-secret parts of a host-owned grant. Its
-// formatter and JSON representation still redact the configured endpoint and
-// pinned address so diagnostics cannot become a LAN inventory.
+// LANDeviceRequest is one bounded relative request through an existing grant.
+// Its formatting redacts the path and header values because either may carry
+// ticket or authorization material.
+type LANDeviceRequest struct {
+	Path     string
+	Headers  map[string]string
+	MaxBytes int64
+}
+
+const (
+	maxLANRequestHeaders    = 16
+	maxLANRequestHeaderName = 128
+)
+
+func lanRequestHeaderNames(headers map[string]string) []string {
+	names := make([]string, 0, min(len(headers), maxLANRequestHeaders))
+	for name := range headers {
+		if len(names) == maxLANRequestHeaders || name == "" || len(name) > maxLANRequestHeaderName ||
+			strings.ContainsFunc(name, unicode.IsControl) {
+			return []string{"[invalid]"}
+		}
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	return names
+}
+
+func (r LANDeviceRequest) String() string {
+	return fmt.Sprintf("livetv.LANDeviceRequest{Path: [redacted], Headers: %v, MaxBytes: %d}", lanRequestHeaderNames(r.Headers), r.MaxBytes)
+}
+func (r LANDeviceRequest) Format(f fmt.State, _ rune) { _, _ = f.Write([]byte(r.String())) }
+func (r LANDeviceRequest) MarshalJSON() ([]byte, error) {
+	return json.Marshal(struct {
+		Path     string
+		Headers  []string
+		MaxBytes int64
+	}{redacted, lanRequestHeaderNames(r.Headers), r.MaxBytes})
+}
+func (r LANDeviceRequest) LogValue() slog.Value {
+	return slog.GroupValue(
+		slog.String("Path", redacted), slog.Any("Headers", lanRequestHeaderNames(r.Headers)),
+		slog.Int64("MaxBytes", r.MaxBytes))
+}
+
+// LANDeviceBinding is the redacted description of the host-owned grant.
 type LANDeviceBinding struct {
 	endpoint      *url.URL
 	pinnedAddress netip.Addr
 }
 
-// NewLANDeviceBinding validates the endpoint and address a trusted host has
-// pinned for a LAN grant. It does not perform discovery and is not itself a
-// network capability.
-func NewLANDeviceBinding(rawEndpoint string, pinnedAddress netip.Addr) (LANDeviceBinding, error) {
-	endpoint, err := canonicalDeviceEndpoint(rawEndpoint)
-	if err != nil || !pinnedAddress.IsValid() || !pinnedAddress.IsPrivate() || pinnedAddress.IsLoopback() || pinnedAddress.IsLinkLocalUnicast() {
-		return LANDeviceBinding{}, ErrInvalidLANDeviceBinding
-	}
-	return LANDeviceBinding{endpoint: endpoint, pinnedAddress: pinnedAddress.Unmap()}, nil
-}
-
-// ErrInvalidLANDeviceBinding reports an invalid or mismatched host grant.
+// ErrInvalidLANDeviceBinding reports a malformed or mismatched grant without
+// exposing its endpoint or address.
 var ErrInvalidLANDeviceBinding = errors.New("livetv: invalid LAN device binding")
 
-func canonicalDeviceEndpoint(raw string) (*url.URL, error) {
+// NewLANDeviceBinding validates a binding created by the trusted host. The
+// endpoint may include a backend's configured HTTP root but no credentials.
+func NewLANDeviceBinding(rawEndpoint string, pinnedAddress netip.Addr) (LANDeviceBinding, error) {
+	endpoint, err := canonicalLANEndpoint(rawEndpoint)
+	address := pinnedAddress.Unmap()
+	if err != nil || !address.IsValid() || !address.IsPrivate() || address.IsLoopback() || address.IsLinkLocalUnicast() {
+		return LANDeviceBinding{}, ErrInvalidLANDeviceBinding
+	}
+	return LANDeviceBinding{endpoint: endpoint, pinnedAddress: address}, nil
+}
+
+func canonicalLANEndpoint(raw string) (*url.URL, error) {
 	if raw == "" || len(raw) > maxLANDeviceEndpointBytes || !utf8.ValidString(raw) ||
 		strings.ContainsFunc(raw, unicode.IsControl) {
 		return nil, ErrInvalidLANDeviceBinding
 	}
 	u, err := url.Parse(raw)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" ||
-		u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") {
+		u.User != nil || u.RawQuery != "" || u.Fragment != "" || len(u.Path) > 256 ||
+		strings.Contains(u.EscapedPath(), "%") {
 		return nil, ErrInvalidLANDeviceBinding
 	}
-	u.Path = ""
+	normalizedPath := strings.TrimSuffix(u.Path, "/")
+	if normalizedPath != "" && path.Clean(u.Path) != normalizedPath {
+		return nil, ErrInvalidLANDeviceBinding
+	}
+	u.Path = normalizedPath
 	u.RawPath = ""
 	return u, nil
 }
@@ -73,27 +120,30 @@ func (b LANDeviceBinding) valid() bool {
 }
 
 func (b LANDeviceBinding) matchesEndpoint(raw string) bool {
-	u, err := canonicalDeviceEndpoint(raw)
-	return err == nil && b.valid() && sameOrigin(b.endpoint, u)
+	u, err := canonicalLANEndpoint(raw)
+	return err == nil && b.valid() && strings.EqualFold(u.Scheme, b.endpoint.Scheme) &&
+		strings.EqualFold(u.Host, b.endpoint.Host) && u.Path == b.endpoint.Path
 }
 
-func (b LANDeviceBinding) acceptsReceipt(receipt LANDeviceReceipt, path string) bool {
+func (b LANDeviceBinding) acceptsReceipt(receipt LANDeviceReceipt, requestPath string) bool {
 	if !b.valid() || receipt.Redirected || receipt.PeerAddress.Unmap() != b.pinnedAddress || receipt.FinalURL == nil {
 		return false
 	}
+	relative, err := url.ParseRequestURI(requestPath)
+	if err != nil || relative.IsAbs() || relative.Host != "" || !strings.HasPrefix(relative.Path, "/") ||
+		strings.HasPrefix(relative.Path, "//") || strings.Contains(relative.EscapedPath(), "%") ||
+		path.Clean(relative.Path) != relative.Path {
+		return false
+	}
 	want := *b.endpoint
-	want.Path = path
+	want.Path = b.endpoint.Path + relative.Path
+	want.RawQuery = relative.RawQuery
 	return receipt.FinalURL.String() == want.String()
 }
 
-func sameOrigin(a, b *url.URL) bool {
-	return strings.EqualFold(a.Scheme, b.Scheme) && strings.EqualFold(a.Host, b.Host)
-}
-
-// AllowsStream reports whether raw is the HDHomeRun stream endpoint on this
-// binding. The official API uses port 5004 and /auto/ paths. Hostnames may be
-// replaced with the already-pinned literal address, but no other host is
-// accepted.
+// allowsStream recognizes only the official HDHomeRun port and /auto/ path on
+// the endpoint host or its already-pinned literal address. Resolve still fails
+// unsupported until Core carries the binding through the actual stream open.
 func (b LANDeviceBinding) allowsStream(raw string) bool {
 	u, err := url.Parse(raw)
 	escapedPath := ""
@@ -116,19 +166,15 @@ func (b LANDeviceBinding) String() string {
 	return "livetv.LANDeviceBinding{Endpoint: [redacted], PinnedAddress: [redacted]}"
 }
 func (b LANDeviceBinding) Format(f fmt.State, _ rune) { _, _ = f.Write([]byte(b.String())) }
-func (b LANDeviceBinding) MarshalJSON() ([]byte, error) {
-	return json.Marshal(struct {
-		Endpoint      string
-		PinnedAddress string
-	}{redacted, redacted})
+func (LANDeviceBinding) MarshalJSON() ([]byte, error) {
+	return json.Marshal(struct{ Endpoint, PinnedAddress string }{redacted, redacted})
 }
-func (b LANDeviceBinding) LogValue() slog.Value {
+func (LANDeviceBinding) LogValue() slog.Value {
 	return slog.GroupValue(slog.String("Endpoint", redacted), slog.String("PinnedAddress", redacted))
 }
 
-// LANDeviceDocument is a bounded response plus the transport observation the
-// plugin independently checks. Body may contain device credentials and must
-// never be formatted or logged.
+// LANDeviceDocument contains potentially secret response bytes and therefore
+// redacts itself under every supported diagnostic representation.
 type LANDeviceDocument struct {
 	Body    []byte
 	Receipt LANDeviceReceipt
@@ -139,17 +185,14 @@ func (LANDeviceDocument) String() string {
 }
 func (d LANDeviceDocument) Format(f fmt.State, _ rune) { _, _ = f.Write([]byte(d.String())) }
 func (LANDeviceDocument) MarshalJSON() ([]byte, error) {
-	return json.Marshal(struct {
-		Body    string
-		Receipt string
-	}{redacted, redacted})
+	return json.Marshal(struct{ Body, Receipt string }{redacted, redacted})
 }
 func (LANDeviceDocument) LogValue() slog.Value {
 	return slog.GroupValue(slog.String("Body", redacted), slog.String("Receipt", redacted))
 }
 
-// LANDeviceReceipt proves which connection served a document. The transport
-// supplies it from the actual connection, never from response headers.
+// LANDeviceReceipt is populated from the actual connection, not response
+// headers. Its LAN coordinates are always redacted.
 type LANDeviceReceipt struct {
 	FinalURL    *url.URL
 	PeerAddress netip.Addr
@@ -161,11 +204,15 @@ func (LANDeviceReceipt) String() string {
 }
 func (r LANDeviceReceipt) Format(f fmt.State, _ rune) { _, _ = f.Write([]byte(r.String())) }
 func (LANDeviceReceipt) MarshalJSON() ([]byte, error) {
-	return json.Marshal(struct {
-		FinalURL    string
-		PeerAddress string
-	}{redacted, redacted})
+	return json.Marshal(struct{ FinalURL, PeerAddress string }{redacted, redacted})
 }
 func (LANDeviceReceipt) LogValue() slog.Value {
 	return slog.GroupValue(slog.String("FinalURL", redacted), slog.String("PeerAddress", redacted))
 }
+
+func validSecretText(value string, maxBytes int) bool {
+	return value != "" && len(value) <= maxBytes && utf8.ValidString(value) &&
+		!strings.ContainsFunc(value, unicode.IsControl)
+}
+
+func cloneHeaders(headers map[string]string) map[string]string { return maps.Clone(headers) }

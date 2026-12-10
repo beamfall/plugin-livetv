@@ -72,13 +72,22 @@ requests SHALL return context cancellation promptly.
 The connector SHALL NOT request or expose TVHeadend's temporary ticket, ticket
 path or private stream URL through `sdk.LiveOrigin`. A future Core contract MAY
 request the documented relative path and short-lived ticket only when the same
-device-bound capability immediately opens the stream. Core SHALL NOT compose or
-expose the connector until the host also supplies keyed opaque source
-identities; deterministic unkeyed hashes are foundation-only identifiers, not
-an activation-ready trust boundary.
+device-bound capability immediately opens the stream.
 
 #### Scenario: A known channel is resolved before Core supports bound open
 
 - **WHEN** Resolve receives a valid cached locator before both activation
   contracts exist
 - **THEN** it returns an explicit unsupported error and an empty origin
+
+### Requirement: Activation waits for keyed opaque source identities
+
+Core SHALL NOT compose or expose the connector until the host also supplies
+keyed opaque source identities; deterministic unkeyed hashes are
+foundation-only identifiers, not an activation-ready trust boundary.
+
+#### Scenario: The host has no keyed identity contract
+
+- **WHEN** Core has not yet supplied keyed opaque source identities
+- **THEN** no production bundle, configuration or registry composes the
+  TVHeadend connector

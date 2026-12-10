@@ -1,0 +1,77 @@
+# TVHeadend LAN device
+
+## ADDED Requirements
+
+### Requirement: TVHeadend uses a device-bound LAN capability
+
+The connector SHALL perform requests only through a host-supplied transport
+bound to an owner-confirmed HTTP endpoint and one pinned private address. It
+SHALL reject redirects, changed final URLs or peers, DNS rebinding, loopback,
+link-local, public and unspecified addresses. The public Fetcher SHALL remain
+public-address-only.
+
+#### Scenario: An API response comes from another peer
+
+- **WHEN** the connected peer differs from the address pinned by the owner grant
+- **THEN** the connector rejects the response before parsing or caching it
+
+### Requirement: Authentication remains secret
+
+The connector SHALL send the owner-configured username and password only in an
+Authorization header to the bound endpoint. Configuration, bindings, request
+headers, documents, receipts, providers and errors SHALL redact credentials,
+endpoints, addresses, identities and response bodies under fmt, JSON and
+structured logging.
+
+#### Scenario: An authenticated request fails
+
+- **WHEN** the transport error includes the endpoint or Authorization value
+- **THEN** the connector returns a generic error containing neither value
+
+### Requirement: Server identity is checked around every operation
+
+The owner SHALL confirm a SHA-256 fingerprint of the server name, software
+version, API version and web root returned by `/api/serverinfo`. Lineup, status
+and resolve operations SHALL compare that fingerprint before and after their
+work and fail if it changes.
+
+#### Scenario: TVHeadend is replaced or upgraded during a lineup read
+
+- **WHEN** the post-read server fingerprint differs from the configured identity
+- **THEN** the connector rejects the operation without replacing cached state
+
+### Requirement: Channel ingestion is bounded and stable
+
+The connector SHALL request one explicit channel-grid page no larger than the
+SDK lineup maximum plus one sentinel item. It SHALL reject a truncated or
+over-limit result, invalid UUIDs, duplicates, disabled entries and unbounded
+text. Stable opaque keys and locators SHALL derive from server identity and
+channel UUID and SHALL contain no endpoint, UUID or credential.
+
+#### Scenario: The server has too many visible channels
+
+- **WHEN** the grid total or returned entries exceed the SDK lineup maximum
+- **THEN** the whole lineup fails without storing a partial page
+
+### Requirement: Work is cancellation-aware and bounded
+
+Server-info and channel-grid bodies, strings, item counts, request duration and
+aggregate request concurrency SHALL have explicit bounds. Waiting and active
+requests SHALL return context cancellation promptly.
+
+#### Scenario: More requests arrive than the concurrency bound
+
+- **WHEN** a waiting request is cancelled before a token is available
+- **THEN** it returns the context error without reaching the transport
+
+### Requirement: Tune resolution fails closed until the grant reaches open
+
+The connector SHALL NOT request or expose TVHeadend's temporary ticket, ticket
+path or private stream URL through `sdk.LiveOrigin`. A future Core contract MAY
+request the documented relative path and short-lived ticket only when the same
+device-bound capability immediately opens the stream.
+
+#### Scenario: A known channel is resolved before Core supports bound open
+
+- **WHEN** Resolve receives a valid cached locator
+- **THEN** it returns an explicit unsupported error and an empty origin

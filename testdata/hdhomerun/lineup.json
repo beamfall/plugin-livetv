@@ -1,0 +1,24 @@
+[
+  {
+    "GuideNumber": "2.1",
+    "GuideName": "Synthetic News",
+    "URL": "http://192.168.1.20:5004/auto/v2.1",
+    "HD": 1,
+    "Favorite": 1,
+    "DRM": 0
+  },
+  {
+    "GuideNumber": "7.1",
+    "GuideName": "Synthetic Sports",
+    "URL": "http://192.168.1.20:5004/auto/v7.1",
+    "HD": 1,
+    "Favorite": 0,
+    "DRM": 0
+  },
+  {
+    "GuideNumber": "99.9",
+    "GuideName": "Synthetic DRM",
+    "URL": "http://192.168.1.20:5004/auto/v99.9",
+    "DRM": 1
+  }
+]

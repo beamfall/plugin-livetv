@@ -40,6 +40,48 @@ func Bundle() sdk.Bundle {
 				Label: sdk.LocaleString{"en": "Certification", "fr": "Classification"}},
 		},
 		CertificationScale: slices.Clone(certificationScale),
+		LibraryTypes: []sdk.LibraryTypeSpec{{
+			ID:          "live",
+			DisplayName: sdk.LocaleString{"en": "Live TV", "fr": "TV en direct"},
+			Description: sdk.LocaleString{
+				"en": "Channels and a guide from an M3U playlist.",
+				"fr": "Des chaînes et un guide depuis une playlist M3U.",
+			},
+			Icon:  "broadcast",
+			Group: sdk.LibraryGroupRemote,
+			Setup: sdk.LibrarySetupSpec{
+				Kind:    sdk.LibrarySetupProvider,
+				Folders: sdk.LibraryFolderRange{Min: 0, Max: 0},
+				Fields: []sdk.LibrarySetupField{
+					{
+						Name:     "playlist",
+						Type:     sdk.SetupFieldURL,
+						Label:    sdk.LocaleString{"en": "Playlist address", "fr": "Adresse de la playlist"},
+						Required: true,
+						Secret:   true,
+					},
+					{
+						Name:   "guide",
+						Type:   sdk.SetupFieldURL,
+						Label:  sdk.LocaleString{"en": "Guide address (XMLTV)", "fr": "Adresse du guide (XMLTV)"},
+						Secret: true,
+					},
+					{
+						Name:     "headers",
+						Type:     sdk.SetupFieldHeaderList,
+						Label:    sdk.LocaleString{"en": "Request headers", "fr": "En-têtes de requête"},
+						Advanced: true,
+					},
+					{
+						Name:     "groups",
+						Type:     sdk.SetupFieldTextList,
+						Label:    sdk.LocaleString{"en": "Channel groups to include", "fr": "Groupes de chaînes à inclure"},
+						MaxItems: 64,
+						Advanced: true,
+					},
+				},
+			},
+		}},
 		Layouts: []sdk.LayoutSpec{{ID: "home", Role: "browse", Sections: []sdk.SectionSpec{{
 			ID:          "all",
 			Kind:        "grid",

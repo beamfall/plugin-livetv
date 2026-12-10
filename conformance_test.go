@@ -44,3 +44,46 @@ func TestBundleDeclaresLiveSource(t *testing.T) {
 		t.Fatalf("CertificationScale = %v, want TV and film ratings", b.CertificationScale)
 	}
 }
+
+func TestBundleDeclaresLibraryTypes(t *testing.T) {
+	b := livetv.Bundle()
+	if err := sdk.ValidateBundle(b); err != nil {
+		t.Fatalf("ValidateBundle: %v", err)
+	}
+	spec, ok := sdk.LibraryTypeByID(b, "live")
+	if !ok {
+		t.Fatal(`LibraryTypeByID(b, "live") = _, false; want true`)
+	}
+	if spec.Group != sdk.LibraryGroupRemote {
+		t.Errorf("spec.Group = %q, want %q", spec.Group, sdk.LibraryGroupRemote)
+	}
+	if spec.Setup.Kind != sdk.LibrarySetupProvider {
+		t.Errorf("spec.Setup.Kind = %q, want %q", spec.Setup.Kind, sdk.LibrarySetupProvider)
+	}
+	if wantFolders := (sdk.LibraryFolderRange{Min: 0, Max: 0}); spec.Setup.Folders != wantFolders {
+		t.Errorf("spec.Setup.Folders = %+v, want %+v", spec.Setup.Folders, wantFolders)
+	}
+	wantFields := []struct {
+		name     string
+		typ      string
+		required bool
+		secret   bool
+		advanced bool
+		maxItems int
+	}{
+		{name: "playlist", typ: sdk.SetupFieldURL, required: true, secret: true},
+		{name: "guide", typ: sdk.SetupFieldURL, secret: true},
+		{name: "headers", typ: sdk.SetupFieldHeaderList, secret: true, advanced: true},
+		{name: "groups", typ: sdk.SetupFieldTextList, advanced: true, maxItems: 64},
+	}
+	if len(spec.Setup.Fields) != len(wantFields) {
+		t.Fatalf("len(spec.Setup.Fields) = %d, want %d", len(spec.Setup.Fields), len(wantFields))
+	}
+	for i, want := range wantFields {
+		got := spec.Setup.Fields[i]
+		if got.Name != want.name || got.Type != want.typ || got.Required != want.required ||
+			got.IsSecret() != want.secret || got.Advanced != want.advanced || got.MaxItems != want.maxItems {
+			t.Errorf("field[%d] = %+v (IsSecret=%v), want %+v", i, got, got.IsSecret(), want)
+		}
+	}
+}

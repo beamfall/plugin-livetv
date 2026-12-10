@@ -22,7 +22,9 @@ raw DVB access or a general private-network exception.
 
 Core #239 must construct the bound transport during an owner-only setup flow and
 add a tune contract that carries that same capability through the actual stream
-open. The current SDK `LiveOrigin` carries only a URL, so `Resolve` explicitly
-fails unsupported instead of exposing a private URL that could be re-resolved.
-Until that integration lands, this provider is available to synthetic
-conformance tests but is not reachable from an end-user configuration path.
+open. Core #245 must also replace the connector's deterministic, unkeyed source
+hashes with host-keyed opaque identities before activation. The current SDK
+`LiveOrigin` carries only a URL, so `Resolve` explicitly fails unsupported
+instead of exposing a private URL that could be re-resolved. Until both Core
+contracts land, this provider is available to synthetic conformance tests but
+is not composed by production or reachable from an end-user configuration path.

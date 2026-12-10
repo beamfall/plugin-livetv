@@ -4,11 +4,12 @@
 
 ### Requirement: TVHeadend uses a device-bound LAN capability
 
-The connector SHALL perform requests only through a host-supplied transport
-bound to an owner-confirmed HTTP endpoint and one pinned private address. It
-SHALL reject redirects, changed final URLs or peers, DNS rebinding, loopback,
-link-local, public and unspecified addresses. The public Fetcher SHALL remain
-public-address-only.
+The connector SHALL reuse the provider-neutral LAN transport defined by the
+HDHomeRun foundation and perform requests only through that host-supplied
+capability, bound to an owner-confirmed HTTP endpoint and one pinned private
+address. It SHALL reject redirects, changed final URLs or peers, DNS rebinding,
+loopback, link-local, public and unspecified addresses. The public Fetcher
+SHALL remain public-address-only.
 
 #### Scenario: An API response comes from another peer
 
@@ -71,9 +72,13 @@ requests SHALL return context cancellation promptly.
 The connector SHALL NOT request or expose TVHeadend's temporary ticket, ticket
 path or private stream URL through `sdk.LiveOrigin`. A future Core contract MAY
 request the documented relative path and short-lived ticket only when the same
-device-bound capability immediately opens the stream.
+device-bound capability immediately opens the stream. Core SHALL NOT compose or
+expose the connector until the host also supplies keyed opaque source
+identities; deterministic unkeyed hashes are foundation-only identifiers, not
+an activation-ready trust boundary.
 
 #### Scenario: A known channel is resolved before Core supports bound open
 
-- **WHEN** Resolve receives a valid cached locator
+- **WHEN** Resolve receives a valid cached locator before both activation
+  contracts exist
 - **THEN** it returns an explicit unsupported error and an empty origin

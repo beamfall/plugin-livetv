@@ -11,4 +11,5 @@
 - [x] Fail tune resolution closed while sdk.LiveOrigin cannot carry the LAN grant.
 - [x] Cover the connector with synthetic fixtures, cancellation and concurrency tests.
 - [ ] Add a same-capability tune-open contract and integrate it in the Core #239 owner flow.
-- [ ] Add TVHeadend as a separate follow-up connector.
+- [ ] Replace deterministic source hashes with host-keyed opaque identities through Core #245.
+- [x] Add TVHeadend as a separate, dormant connector change over the shared LAN seam.

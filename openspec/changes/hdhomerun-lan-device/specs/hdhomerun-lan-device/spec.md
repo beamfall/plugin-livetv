@@ -58,11 +58,14 @@ its Library-wide `MaxTunes`.
 
 The connector SHALL NOT return a private tune URL through `sdk.LiveOrigin`
 until the SDK and Core can carry the same device-bound capability through the
-actual stream open.
+actual stream open. Core SHALL NOT compose or expose the connector until the
+host also supplies keyed opaque source identities; deterministic unkeyed hashes
+are foundation-only identifiers, not an activation-ready trust boundary.
 
 #### Scenario: A valid DNS-name tune URL is resolved
 
 - **WHEN** the SDK cannot preserve the pinned device capability at stream open
+  or the host cannot supply keyed opaque source identities
 - **THEN** Resolve returns an explicit unsupported error and no origin URL
 
 ### Requirement: LAN details are redacted

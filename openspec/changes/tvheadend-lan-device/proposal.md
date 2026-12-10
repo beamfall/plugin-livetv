@@ -20,7 +20,9 @@ relative path plus a ticket. The current plugin SDK `LiveOrigin` can carry only
 a URL, not the pinned LAN capability. The connector therefore does not request
 a ticket and `Resolve` fails closed without returning an origin. Core #239 must
 add a same-capability ticket-and-stream-open contract before this connector can
-be wired to an owner flow.
+be wired to an owner flow. Core #245 must replace the deterministic, unkeyed
+source hashes with host-keyed opaque identities before activation. Until both
+contracts land, production does not compose or configure this foundation.
 
 This slice does not implement HTSP framing, EPG ingestion, DVR control,
 discovery, TVHeadend administration, persistent-auth URLs or raw DVB access.

@@ -5,6 +5,8 @@ cd "$(dirname "$0")/.."
 run_contracts() {
   echo "== gate contracts =="
   python3 .github/workflows/coverage_gate_test.py
+  echo "== workflow least-authority policy (CORE-0502) =="
+  python3 -I .github/workflows/workflow_policy.py
 }
 
 run_coverage() {

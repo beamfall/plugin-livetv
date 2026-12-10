@@ -1,6 +1,6 @@
 # AGENTS.md — Beamfall Live TV
 
-Live TV plugin for [Beamfall Core](https://github.com/beamfall/core). Current support is live channels from owner-supplied M3U playlists and XMLTV guides; Xtream and LAN tuner connectors are tracked work, not implemented capabilities.
+Live TV plugin for [Beamfall Core](https://github.com/beamfall/core). Current support is live channels from owner-supplied M3U/XMLTV plus a dormant bounded owner-authorized Xtream-compatible parser/contract foundation. Dormant bounded HDHomeRun and TVHeadend LAN connector foundations also exist. Every Xtream product method and every LAN stream open remain blocked on host security contracts.
 
 > **This file is canonical.** `CLAUDE.md` is a symlink to it — edit `AGENTS.md`, never maintain a
 > second copy.
@@ -14,7 +14,9 @@ Use normal repo-local CLI and shell tools.
 ## Layout
 
 - `bundle.go` — plugin bundle: identity, store boundary, `live-source` capability, certification scale.
-- `provider.go`, `config.go`, `rating.go` — the `sdk.LiveSourceProvider`: lineup, tune-time resolve, guide slots, redacted config.
+- `provider.go`, `config.go`, `rating.go` — the M3U/XMLTV `sdk.LiveSourceProvider`: lineup, tune-time resolve, guide slots, redacted config.
+- `xtream.go` — dormant owner-authorized Xtream-compatible contract/parser foundation. Synthetic tests use the opaque structured provider client; product methods make no requests until owner configuration, keyed identity, pagination and tagged SDK adoption land. Tune resolution also remains fail-closed while credentials would occupy URL path segments.
+- `lan_device.go`, `hdhomerun.go`, `tvheadend.go` — dormant LAN connector foundations over a host-supplied device-bound transport; `Resolve` fails closed.
 - `m3u/`, `xmltv/` — bounded playlist and streaming guide parsers, each with `testdata/` fixtures.
 - `conformance_test.go` — `sdktest.RunBundleConformance` plus the store-suppression floor.
 - `tools/` — pinned tool module; `script/gate.sh`, `.github/workflows/`, `testing/` — gate and CI.

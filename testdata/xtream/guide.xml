@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<tv>
+  <channel id="synthetic.news"><display-name>Synthetic News</display-name></channel>
+  <channel id="synthetic.sport"><display-name>Synthetic Sport</display-name></channel>
+  <programme start="20270101000000 +0000" stop="20270101010000 +0000" channel="synthetic.news">
+    <title>Synthetic Bulletin</title>
+    <desc>Fixture-only programme.</desc>
+  </programme>
+</tv>

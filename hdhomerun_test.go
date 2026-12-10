@@ -224,6 +224,16 @@ func TestHDHomeRunRejectsIdentityAndModelChanges(t *testing.T) {
 	if _, err := provider.Lineup(context.Background()); !errors.Is(err, ErrHDHomeRunIdentity) {
 		t.Fatalf("identity err = %v", err)
 	}
+
+	transport = newFakeLANTransport(t)
+	provider = newHDHRProvider(t, transport)
+	if _, err := provider.Lineup(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	transport.docs["/discover.json"] = []byte(`{"DeviceID":"1234ABCD","ModelNumber":"HDHR5-2US","LineupURL":"http://device.lan/lineup.json","TunerCount":1}`)
+	if _, err := provider.DeviceStatus(context.Background()); !errors.Is(err, ErrHDHomeRunIdentity) {
+		t.Fatalf("tuner-count replacement err = %v", err)
+	}
 }
 
 func TestHDHomeRunBoundsAndCancellation(t *testing.T) {
@@ -411,12 +421,21 @@ func TestHDHomeRunValidationAndFetchErrorPaths(t *testing.T) {
 	}
 
 	provider := newHDHRProvider(t, newFakeLANTransport(t))
+	for range maxHDHomeRunInflight {
+		provider.inflight <- struct{}{}
+	}
+	if err := provider.fetchJSON(context.Background(), "/discover.json", MaxHDHomeRunDiscoverBytes, &hdhrDiscover{}); !errors.Is(err, ErrHDHomeRunResourceLimit) {
+		t.Fatalf("inflight queue limit err = %v", err)
+	}
+	for range maxHDHomeRunInflight {
+		<-provider.inflight
+	}
 	provider.tokens <- struct{}{}
 	provider.tokens <- struct{}{}
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	if err := provider.fetchJSON(ctx, "/discover.json", MaxHDHomeRunDiscoverBytes, &hdhrDiscover{}); !errors.Is(err, context.Canceled) {
-		t.Fatalf("queued cancellation err = %v", err)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Millisecond)
+	defer cancel()
+	if err := provider.fetchJSON(ctx, "/discover.json", MaxHDHomeRunDiscoverBytes, &hdhrDiscover{}); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("queued deadline err = %v", err)
 	}
 	<-provider.tokens
 	<-provider.tokens
@@ -465,6 +484,9 @@ func TestHDHomeRunLiteralLineupAddressAndReplacementDuringOperation(t *testing.T
 }
 
 func TestLANDeviceBindingIsPrivateAndEndpointExact(t *testing.T) {
+	if _, err := NewLANDeviceBinding("http://"+strings.Repeat("a", maxLANDeviceEndpointBytes), hdhrAddress); !errors.Is(err, ErrInvalidLANDeviceBinding) {
+		t.Fatalf("oversized endpoint err = %v", err)
+	}
 	for _, address := range []string{"8.8.8.8", "127.0.0.1", "169.254.169.254", "::1", "fe80::1"} {
 		if _, err := NewLANDeviceBinding(hdhrEndpoint, netip.MustParseAddr(address)); !errors.Is(err, ErrInvalidLANDeviceBinding) {
 			t.Fatalf("address %s err = %v", address, err)

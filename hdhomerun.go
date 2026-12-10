@@ -29,6 +29,7 @@ const (
 	MaxHDHomeRunStatusSources = 32
 	HDHomeRunRequestTimeout   = 5 * time.Second
 	maxHDHomeRunRequests      = 2
+	maxHDHomeRunInflight      = 16
 )
 
 var (
@@ -87,6 +88,7 @@ type HDHomeRunProvider struct {
 	transport LANDeviceTransport
 	binding   LANDeviceBinding
 	tokens    chan struct{}
+	inflight  chan struct{}
 
 	mu          sync.RWMutex
 	fingerprint deviceFingerprint
@@ -95,8 +97,9 @@ type HDHomeRunProvider struct {
 }
 
 type deviceFingerprint struct {
-	deviceID string
-	model    string
+	deviceID   string
+	model      string
+	tunerCount int
 }
 
 var _ LANDeviceProvider = (*HDHomeRunProvider)(nil)
@@ -127,7 +130,9 @@ func NewHDHomeRunProvider(cfg HDHomeRunConfig, transport LANDeviceTransport) (*H
 	cfg.DeviceID = strings.ToUpper(cfg.DeviceID)
 	return &HDHomeRunProvider{
 		cfg: cfg, transport: transport, binding: binding,
-		tokens: make(chan struct{}, maxHDHomeRunRequests), streams: make(map[string]string),
+		tokens:   make(chan struct{}, maxHDHomeRunRequests),
+		inflight: make(chan struct{}, maxHDHomeRunInflight),
+		streams:  make(map[string]string),
 	}, nil
 }
 
@@ -272,7 +277,9 @@ func (p *HDHomeRunProvider) discover(ctx context.Context) (hdhrDiscover, error) 
 		discover.TunerCount < 1 || discover.TunerCount > MaxHDHomeRunTuners || !p.lineupURLAllowed(discover.LineupURL) {
 		return hdhrDiscover{}, ErrHDHomeRunIdentity
 	}
-	fingerprint := deviceFingerprint{deviceID: discover.DeviceID, model: discover.ModelNumber}
+	fingerprint := deviceFingerprint{
+		deviceID: discover.DeviceID, model: discover.ModelNumber, tunerCount: discover.TunerCount,
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.fingerprint != (deviceFingerprint{}) && p.fingerprint != fingerprint {
@@ -316,6 +323,15 @@ func (p *HDHomeRunProvider) status(ctx context.Context, _ hdhrDiscover) (hdhrSta
 }
 
 func (p *HDHomeRunProvider) fetchJSON(ctx context.Context, path string, maxBytes int64, dst any) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	select {
+	case p.inflight <- struct{}{}:
+		defer func() { <-p.inflight }()
+	default:
+		return ErrHDHomeRunResourceLimit
+	}
 	requestContext, cancel := context.WithTimeout(ctx, HDHomeRunRequestTimeout)
 	defer cancel()
 	select {

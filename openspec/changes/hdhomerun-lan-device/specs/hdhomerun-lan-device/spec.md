@@ -32,8 +32,9 @@ and tune operation, and SHALL refuse a changed identity.
 
 Discover, lineup status and lineup bodies SHALL have independent byte caps.
 The lineup SHALL contain at most the SDK lineup maximum. Device strings, status
-sources, each request's duration and aggregate request concurrency SHALL be
-bounded and cancellation-aware.
+sources, the configured endpoint, each request's duration, queued requests and
+aggregate request concurrency SHALL be bounded and cancellation-aware. Device
+identity checks SHALL include the tuner count that controls `MaxTunes`.
 
 #### Scenario: A lineup exceeds a resource bound
 

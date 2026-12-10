@@ -10,7 +10,11 @@ import (
 	"net/url"
 	"path"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
+
+const maxLANDeviceEndpointBytes = 2048
 
 // LANDeviceTransport is an owner-approved, device-bound network capability.
 // Core constructs one only after its owner setup flow has pinned endpoint to
@@ -49,6 +53,10 @@ func NewLANDeviceBinding(rawEndpoint string, pinnedAddress netip.Addr) (LANDevic
 var ErrInvalidLANDeviceBinding = errors.New("livetv: invalid LAN device binding")
 
 func canonicalDeviceEndpoint(raw string) (*url.URL, error) {
+	if raw == "" || len(raw) > maxLANDeviceEndpointBytes || !utf8.ValidString(raw) ||
+		strings.ContainsFunc(raw, unicode.IsControl) {
+		return nil, ErrInvalidLANDeviceBinding
+	}
 	u, err := url.Parse(raw)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" ||
 		u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") {

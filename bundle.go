@@ -4,9 +4,11 @@
 //
 // Bundle declares the plugin and its "live-source" capability. NewProvider
 // builds the sdk.LiveSourceProvider for one live Library from a Config and the
-// host's egress-gated Fetcher. StoreSensitivity "acquisition-adjacent" keeps
-// App Store and Play builds from showing any Library, navigation entry or
-// Layout bound to it.
+// host's egress-gated Fetcher. SetupValidator checks owner setup input offline
+// with no network or DNS calls; reachability is checked at first refresh under
+// host fetch policy. StoreSensitivity "acquisition-adjacent" keeps App Store
+// and Play builds from showing any Library, navigation entry or Layout bound
+// to it.
 package livetv
 
 import (

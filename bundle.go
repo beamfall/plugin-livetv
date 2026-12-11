@@ -20,13 +20,20 @@ import (
 // ID is this plugin's bundle ID.
 const ID sdk.ID = "livetv"
 
+// The module's bundles share one version and SDK range.
+const (
+	bundleVersion = "0.0.1"
+	sdkFloor      = "0.7.1"
+	sdkCeiling    = "0.7.1"
+)
+
 // Bundle returns the Live TV plugin's declarative contribution.
 func Bundle() sdk.Bundle {
 	return sdk.Bundle{
 		ID:               ID,
-		Version:          "0.0.1",
-		SDKFloor:         "0.7.1",
-		SDKCeiling:       "0.7.1",
+		Version:          bundleVersion,
+		SDKFloor:         sdkFloor,
+		SDKCeiling:       sdkCeiling,
 		PlayerSpecs:      playerSpecs(),
 		DisplayName:      sdk.LocaleString{"en": "Live TV", "fr": "TV en direct"},
 		MediaLabel:       sdk.LocaleString{"en": "Channel", "fr": "Chaîne"},

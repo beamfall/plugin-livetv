@@ -73,6 +73,17 @@ capability through the actual connection before this connector can have an
 end-user activation path. The normal public-address egress gate remains
 unchanged. The TVHeadend foundation below reuses that provider-neutral seam.
 
+### Store-safe network tuner bundle
+
+`TunerBundle()` (`livetv-tuner`) is the store path for Live TV (ADR-0244 D6): a
+second bundle for a network broadcast tuner on the owner's home network that
+declares no store sensitivity, so store-distributed clients may show its
+Libraries. Its `tuner` library type asks for the tuner's address and device ID;
+`TunerSetupValidator` checks them offline against the LAN binding's address
+rules. It is declarative only: a host must not compose it until the HDHomeRun
+connector's stream open and source identities above are supported. Guide data
+from an owner-supplied XMLTV file is a follow-up.
+
 ### TVHeadend on the local network
 
 `NewTVHeadendProvider` implements the read-only subset of TVHeadend's official

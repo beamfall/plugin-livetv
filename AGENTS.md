@@ -14,6 +14,7 @@ Use normal repo-local CLI and shell tools.
 ## Layout
 
 - `bundle.go` — plugin bundle: identity, store boundary, `live-source` capability, certification scale.
+- `tuner_bundle.go` — the store-safe `livetv-tuner` bundle (ADR-0244 D6) and its offline setup validator; declarative only until Core #239/#245 let a host compose it.
 - `provider.go`, `config.go`, `rating.go` — the M3U/XMLTV `sdk.LiveSourceProvider`: lineup, tune-time resolve, guide slots, redacted config.
 - `xtream.go` — dormant owner-authorized Xtream-compatible contract/parser foundation. Synthetic tests use the opaque structured provider client; product methods make no requests until owner configuration, keyed identity, pagination and tagged SDK adoption land. Tune resolution also remains fail-closed while credentials would occupy URL path segments.
 - `lan_device.go`, `hdhomerun.go`, `tvheadend.go` — dormant LAN connector foundations over a host-supplied device-bound transport; `Resolve` fails closed.
@@ -64,8 +65,9 @@ workflow is specified in beamfall/core, `openspec/changes/adopt-openspec/`.
 
 ## App Store boundary
 
-The bundle must keep `StoreSensitivity: "acquisition-adjacent"`; `TestBundleIsStoreSuppressed`
-pins it. Store-distributed clients also carry a structural denylist of first-party sensitive
+The `livetv` bundle must keep `StoreSensitivity: "acquisition-adjacent"`; `TestBundleIsStoreSuppressed`
+pins it. The `livetv-tuner` bundle is the store path (ADR-0244 D6): it declares no sensitivity and
+names no playlist, IPTV, M3U, Xtream or provider-account source (`TestTunerBundle*` pin both). Store-distributed clients also carry a structural denylist of first-party sensitive
 plugin IDs, and this plugin's ID must be on it before core compiles the bundle in.
 
 **`script/gate.sh` takes the machine gate slot** (CORE-1470): a full gate runs its slot contract test

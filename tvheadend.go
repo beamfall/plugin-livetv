@@ -133,6 +133,42 @@ type tvhChannelGrid struct {
 	Total   int          `json:"total"`
 }
 
+// decodeTVHChannelGrid reads the grid object, streaming "entries" so at most
+// MaxLineupSources+1 channels are ever decoded.
+func decodeTVHChannelGrid(decoder *json.Decoder, grid *tvhChannelGrid) error {
+	if token, err := decoder.Token(); err != nil {
+		return err
+	} else if delim, ok := token.(json.Delim); !ok || delim != '{' {
+		return errors.New("livetv: expected a JSON object")
+	}
+	for decoder.More() {
+		token, err := decoder.Token()
+		if err != nil {
+			return err
+		}
+		key, _ := token.(string)
+		switch key {
+		case "entries":
+			entries, err := decodeBoundedArray[tvhChannel](decoder, sdk.MaxLineupSources)
+			if err != nil {
+				return err
+			}
+			grid.Entries = entries
+		case "total":
+			if err := decoder.Decode(&grid.Total); err != nil {
+				return err
+			}
+		default:
+			var skip json.RawMessage
+			if err := decoder.Decode(&skip); err != nil {
+				return err
+			}
+		}
+	}
+	_, err := decoder.Token()
+	return err
+}
+
 type tvhChannel struct {
 	UUID    string      `json:"uuid"`
 	Enabled bool        `json:"enabled"`
@@ -159,7 +195,9 @@ func (p *TVHeadendProvider) Lineup(ctx context.Context) ([]sdk.LiveSource, error
 	}
 	var grid tvhChannelGrid
 	gridPath := "/api/channel/grid?start=0&limit=" + strconv.Itoa(sdk.MaxLineupSources+1)
-	if err := p.fetchJSON(ctx, gridPath, MaxTVHeadendChannelGridBytes, &grid, true); err != nil {
+	if err := p.fetchDecoded(ctx, gridPath, MaxTVHeadendChannelGridBytes, true, func(decoder *json.Decoder) error {
+		return decodeTVHChannelGrid(decoder, &grid)
+	}); err != nil {
 		return nil, err
 	}
 	if grid.Total < 0 || grid.Total > sdk.MaxLineupSources || len(grid.Entries) != grid.Total || len(grid.Entries) > sdk.MaxLineupSources {
@@ -268,6 +306,11 @@ func (p *TVHeadendProvider) serverInfo(ctx context.Context) (tvhServerInfo, erro
 // credentials so a host that has taken over the pinned address never receives
 // them; authenticated requests are made only after that probe matched.
 func (p *TVHeadendProvider) fetchJSON(ctx context.Context, requestPath string, maxBytes int64, dst any, authenticated bool) error {
+	return p.fetchDecoded(ctx, requestPath, maxBytes, authenticated, func(decoder *json.Decoder) error { return decoder.Decode(dst) })
+}
+
+// fetchDecoded fetches one bounded document and hands its decoder to decode.
+func (p *TVHeadendProvider) fetchDecoded(ctx context.Context, requestPath string, maxBytes int64, authenticated bool, decode func(*json.Decoder) error) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -301,7 +344,10 @@ func (p *TVHeadendProvider) fetchJSON(ctx context.Context, requestPath string, m
 	}
 	decoder := json.NewDecoder(bytes.NewReader(document.Body))
 	decoder.UseNumber()
-	if err := decoder.Decode(dst); err != nil {
+	if err := decode(decoder); err != nil {
+		if errors.Is(err, errTooManyArrayItems) {
+			return ErrTVHeadendResourceLimit
+		}
 		return errors.New("livetv: invalid TVHeadend response")
 	}
 	var trailing any

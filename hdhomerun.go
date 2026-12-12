@@ -178,11 +178,11 @@ func (p *HDHomeRunProvider) Lineup(ctx context.Context) ([]sdk.LiveSource, error
 		return nil, err
 	}
 	var channels []hdhrChannel
-	if err := p.fetchJSON(ctx, "/lineup.json", MaxHDHomeRunLineupBytes, &channels); err != nil {
+	if err := p.fetchDecoded(ctx, "/lineup.json", MaxHDHomeRunLineupBytes, func(decoder *json.Decoder) (err error) {
+		channels, err = decodeBoundedArray[hdhrChannel](decoder, sdk.MaxLineupSources)
+		return err
+	}); err != nil {
 		return nil, err
-	}
-	if len(channels) > sdk.MaxLineupSources {
-		return nil, ErrHDHomeRunResourceLimit
 	}
 	sources := make([]sdk.LiveSource, 0, len(channels))
 	streams := make(map[string]string, len(channels))
@@ -323,6 +323,11 @@ func (p *HDHomeRunProvider) status(ctx context.Context, _ hdhrDiscover) (hdhrSta
 }
 
 func (p *HDHomeRunProvider) fetchJSON(ctx context.Context, path string, maxBytes int64, dst any) error {
+	return p.fetchDecoded(ctx, path, maxBytes, func(decoder *json.Decoder) error { return decoder.Decode(dst) })
+}
+
+// fetchDecoded fetches one bounded document and hands its decoder to decode.
+func (p *HDHomeRunProvider) fetchDecoded(ctx context.Context, path string, maxBytes int64, decode func(*json.Decoder) error) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -351,7 +356,10 @@ func (p *HDHomeRunProvider) fetchJSON(ctx context.Context, path string, maxBytes
 		return ErrInvalidLANDeviceBinding
 	}
 	decoder := json.NewDecoder(bytes.NewReader(document.Body))
-	if err := decoder.Decode(dst); err != nil {
+	if err := decode(decoder); err != nil {
+		if errors.Is(err, errTooManyArrayItems) {
+			return ErrHDHomeRunResourceLimit
+		}
 		return errors.New("livetv: invalid HDHomeRun response")
 	}
 	var trailing any

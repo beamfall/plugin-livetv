@@ -500,3 +500,26 @@ func TestLANDeviceBindingIsPrivateAndEndpointExact(t *testing.T) {
 		}
 	}
 }
+
+func TestDecodeBoundedArrayStopsAfterLimit(t *testing.T) {
+	var doc strings.Builder
+	doc.WriteString("[")
+	for i := 0; i < 1000; i++ {
+		if i > 0 {
+			doc.WriteString(",")
+		}
+		doc.WriteString(`{"GuideNumber":"1"}`)
+	}
+	doc.WriteString("]")
+	decoder := json.NewDecoder(strings.NewReader(doc.String()))
+	if _, err := decodeBoundedArray[hdhrChannel](decoder, 10); !errors.Is(err, errTooManyArrayItems) {
+		t.Fatalf("err = %v, want errTooManyArrayItems", err)
+	}
+	if decoder.InputOffset() > int64(11*len(`{"GuideNumber":"1"},`)) {
+		t.Fatalf("decoder read %d bytes, want it to stop near the limit", decoder.InputOffset())
+	}
+	items, err := decodeBoundedArray[hdhrChannel](json.NewDecoder(strings.NewReader(`[{"GuideNumber":"1"},{"GuideNumber":"2"}]`)), 10)
+	if err != nil || len(items) != 2 {
+		t.Fatalf("items = %v, err = %v", items, err)
+	}
+}

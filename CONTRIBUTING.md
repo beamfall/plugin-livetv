@@ -12,3 +12,5 @@ Security reports are still accepted privately through the verified route in
 When contribution intake resumes, this page will describe the approved contribution gate. Before
 submitting code at that time, run `script/gate.sh` so formatting, vet, tests, coverage floors and
 lint all pass locally.
+
+<!-- TODO(CORE-0811): when intake resumes, the signed-CLA address is cla@beamfall.com (pending owner confirmation). -->

@@ -98,6 +98,15 @@ streaming access needed for its assigned channels. Credentials support valid
 UTF-8 but reject control characters (and a colon in the username), are sent
 only in the bound request's Authorization header, and never enter a URL.
 
+The connector sends HTTP Basic authentication only and has no Digest support.
+TVHeadend's own default for "HTTP authentication type" (Configuration > General >
+Base) is Digest (`config.http_auth = HTTP_AUTH_DIGEST`, `src/config.c`), which
+answers a Basic request with 401. The owner must set it to "Plain (insecure)" or
+"Both plain and digest" before configuring this connector, and should reach
+TVHeadend only over the trusted local network because Basic sends the password
+in the clear. `/api/serverinfo` is registered `ACCESS_ANONYMOUS` (`src/api.c`),
+so the identity probe needs no credentials; the channel grid does.
+
 The connector cannot relax the public fetcher's SSRF protection or open a
 socket. Core #239 must supply a `LANDeviceTransport` already bound to the
 owner-confirmed endpoint and one pinned private address. Each response is

@@ -586,3 +586,27 @@ func TestTVHeadendEmptyChannelNumberAndActiveRequestDeadline(t *testing.T) {
 		t.Fatalf("inflight limit err = %v", err)
 	}
 }
+
+func TestTVHeadendStreamingGrid(t *testing.T) {
+	gridPath := "/api/channel/grid?start=0&limit=" + strconv.Itoa(sdk.MaxLineupSources+1)
+	transport := newFakeTVHTransport(t)
+	provider := newTVHProvider(t, transport)
+	transport.docs[gridPath] = bytes.Replace(transport.docs[gridPath], []byte("{"), []byte(`{"extra":{"nested":[1]},`), 1)
+	if _, err := provider.Lineup(t.Context()); err != nil {
+		t.Fatalf("unknown fields should be skipped: %v", err)
+	}
+	for _, body := range []string{"", "[]", `{"entries":false}`, `{"entries":[false]}`, `{"entries":[{}}`, `{"total":{}}`, `{"extra":`} {
+		var grid tvhChannelGrid
+		if err := decodeTVHChannelGrid(json.NewDecoder(strings.NewReader(body)), &grid); err == nil {
+			t.Errorf("accepted malformed grid %q", body)
+		}
+	}
+	transport.docs[gridPath] = []byte(`{"entries":[` + strings.Repeat("{},", sdk.MaxLineupSources) + `{}]}`)
+	decoder := json.NewDecoder(bytes.NewReader(transport.docs[gridPath]))
+	if err := decodeTVHChannelGrid(decoder, &tvhChannelGrid{}); !errors.Is(err, errTooManyArrayItems) {
+		t.Fatalf("oversized grid decoder: got %v, want item limit", err)
+	}
+	if _, err := provider.Lineup(t.Context()); !errors.Is(err, ErrTVHeadendResourceLimit) {
+		t.Fatalf("oversized grid: got %v, want resource limit", err)
+	}
+}

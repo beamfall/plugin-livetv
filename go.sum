@@ -1,4 +1,4 @@
-github.com/beamfall/plugin-sdk v0.7.7 h1:3rLHKEpng73yaqgd3rNfXedBmStblVRg5TdKeI5+rnI=
-github.com/beamfall/plugin-sdk v0.7.7/go.mod h1:wRCC1eqKxv0TMXdH3PP7LkBmQWjt1PS7PBjqBOm+rlA=
-golang.org/x/text v0.44.0 h1:YItdp/mQNGnsmrgpcdA5yQ3bnRxCfo/Tj/iByGW9GGo=
-golang.org/x/text v0.44.0/go.mod h1:S4FR1waQ9LbjQTls97SyRjDaUUVkaM+cXwwuG/G+MwY=
+github.com/beamfall/plugin-sdk v0.7.12 h1:i8j1lLB308UPaNdSmVWGZQAOcwE7N0dJ87PzHaJD2uA=
+github.com/beamfall/plugin-sdk v0.7.12/go.mod h1:wRCC1eqKxv0TMXdH3PP7LkBmQWjt1PS7PBjqBOm+rlA=
+golang.org/x/text v0.45.0 h1:cld7bVBlRl50y3P0xk8sJHwwJGrV9w1Nl2dBJV9SHvs=
+golang.org/x/text v0.45.0/go.mod h1:HyjXI45nxFL2/k49Jgo8aVuS9htpab6JRFtRaNntmaU=

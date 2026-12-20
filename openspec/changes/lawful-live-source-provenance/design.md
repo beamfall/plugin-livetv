@@ -110,7 +110,7 @@ Once a tagged SDK carries the fields and Core enforces them:
 | Field | M3U/XMLTV source |
 |---|---|
 | `Provenance.Namespace` | `"m3u"` |
-| `Provenance.UpstreamID` | `tvg-id` when present, else unset (the CORE-4865 key already covers identity) |
+| `Provenance.UpstreamID` | `tvg-id` only when it passes the `UpstreamID` rules above (printable, at most 128 bytes, no `://` or `@`), else unset; the CORE-4865 key already covers identity |
 | `Provenance.Attribution` | unset: a playlist is the owner's own list, not a credited feed |
 | `Country` | `tvg-country` when it is exactly one valid alpha-2 code, else unset |
 | `Language` | `tvg-language` when it parses as one BCP 47 tag, else unset |

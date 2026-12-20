@@ -71,6 +71,8 @@ echo "make $*" >> "$STUB_LOG"
 exit "${STUB_MAKE_STATUS:-0}"
 STUB
 chmod +x "$TMP/bin/corvint" "$TMP/bin/make"
+# An inherited CORVINT=<path> would bypass the stub on PATH.
+unset CORVINT
 export PATH="$TMP/bin:$PATH" STUB_LOG="$TMP/log" STUB_READY="$TMP/ready"
 
 run() {

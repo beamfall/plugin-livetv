@@ -73,10 +73,14 @@ trap 'interrupt HUP 129' HUP
 trap 'interrupt INT 130' INT
 trap 'interrupt TERM 143' TERM
 
-# Planning is quick and has no side effects; run it in the foreground. corvint exits non-zero for
-# an incomplete plan, so the status is read after the manifest has had its say.
+# Planning has no side effects. It runs in the background like the bound run, so a signal reaches
+# the trap at once. corvint exits non-zero for an incomplete plan, so the status is read after the
+# manifest has had its say.
 plan_status=0
-"$corvint" test --base "$base" --dry-run --summary --manifest "$work/manifest.json" || plan_status=$?
+"$corvint" test --base "$base" --dry-run --summary --manifest "$work/manifest.json" &
+child=$!
+wait "$child" || plan_status=$?
+child=""
 
 # Prints "NARROWED <static unit or ->" for a complete narrowed plan, otherwise the fallback reason.
 verdict="$(python3 -I - "$work/manifest.json" .corvint/test-commands.json "$static_argv" <<'PY'

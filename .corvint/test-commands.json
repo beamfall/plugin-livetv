@@ -1,0 +1,21 @@
+{
+  "profile": "corvint-test-commands/0",
+  "go": {
+    "env": {},
+    "flags": [
+      "-count=1",
+      "-timeout",
+      "30m"
+    ]
+  },
+  "languages": {
+    "python": [
+      "make",
+      "gate-affected-static"
+    ],
+    "shell": [
+      "make",
+      "gate-affected-static"
+    ]
+  }
+}

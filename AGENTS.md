@@ -28,6 +28,9 @@ Use normal repo-local CLI and shell tools.
 - `script/gate.sh` — default local gate includes gate contracts, per-package coverage, govulncheck (pinned `tools/` module), gofmt, vet, golangci-lint.
   Requires `golangci-lint` and `python3` on `PATH`.
 - Run `script/gate.sh race` separately.
+- `make gate-affected BASE=<sha>` — narrowed tier (CORE-4887): `corvint test --base` on the packages the change reaches, plus the
+  static checks (`make gate-affected-static`: everything but the full test run and coverage floors).
+  A FULL, incomplete or unreadable Corvint plan runs the full gate instead. Not a merge gate.
 - `.github/workflows/conformance.yml` runs the same checks in CI against the pinned plugin SDK, plus
   a race job. Keep the local gate and the workflow in step.
 - Per-package coverage floors live in `testing/coverage-floor.json`; raise them with new tests, do

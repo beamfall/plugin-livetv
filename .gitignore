@@ -12,3 +12,6 @@
 .corvint/self-observations.jsonl
 .corvint/unplanned-reads.jsonl
 .corvint/unplanned-reads.enabled
+
+# Python bytecode the gate contract tests write (CORE-4887: untracked, it forces corvint plans FULL)
+__pycache__/

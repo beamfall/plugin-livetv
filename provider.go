@@ -221,46 +221,36 @@ func buildLineup(pl m3u.Playlist, cfg Config) *lineup {
 		byGuideID:  map[string][]string{},
 		guideHints: pl.GuideURLs,
 	}
-	type kept struct {
-		entry      m3u.Entry
-		identity   string
-		variantKey string
-		url        *url.URL
-	}
 	// Entries sharing an identity get keys from their guide id, title and
 	// name rather than their position, so reordering or regrouping a playlist
 	// never moves a key to another stream (CORE-4865). Shared identities are
 	// found across every valid entry, before the group filter, so moving a
 	// sibling to another group does not change a key either. An identity whose
 	// entries are all identical keeps its plain key.
-	var entries []kept
+	//
+	// Two passes over the parsed playlist: the first counts variants, the
+	// second builds sources. Nothing per entry is retained between them, so a
+	// large playlist of duplicates or filtered entries costs no extra memory.
 	seenVariant := map[string]bool{}
 	distinct := map[string]int{} // identity -> distinct variants
 	for _, e := range pl.Entries {
-		origin := streamURL(e.URL)
-		if origin == nil {
+		identity, vk, origin := entryIdentity(e)
+		if origin == nil || seenVariant[vk] {
 			continue
 		}
-		identity := cmp.Or(e.GuideID, e.GuideName, e.Title)
-		if identity == "" {
-			continue
-		}
-		vk := variantKey(identity, e.GuideID, e.Title, e.GuideName)
-		if !seenVariant[vk] {
-			seenVariant[vk] = true
-			distinct[identity]++
-		}
-		if len(cfg.Groups) > 0 && !slices.ContainsFunc(cfg.Groups, func(g string) bool { return strings.EqualFold(g, e.Group) }) {
-			continue
-		}
-		entries = append(entries, kept{entry: e, identity: identity, variantKey: vk, url: origin})
+		seenVariant[vk] = true
+		distinct[identity]++
 	}
 	variants := map[string][]string{} // identity -> keys, when shared
 	collapsed := map[string]int{}     // key -> entries collapsed into it
-	for _, k := range entries {
-		key := sourceKey(k.identity)
-		if distinct[k.identity] > 1 {
-			key = k.variantKey
+	for _, e := range pl.Entries {
+		identity, vk, origin := entryIdentity(e)
+		if origin == nil || len(cfg.Groups) > 0 && !slices.ContainsFunc(cfg.Groups, func(g string) bool { return strings.EqualFold(g, e.Group) }) {
+			continue
+		}
+		key := sourceKey(identity)
+		if distinct[identity] > 1 {
+			key = vk
 		}
 		if _, dup := l.streams[key]; dup {
 			// Identical guide id, title and name: the same channel listed
@@ -271,24 +261,24 @@ func buildLineup(pl m3u.Playlist, cfg Config) *lineup {
 		if len(l.sources) == sdk.MaxLineupSources {
 			break
 		}
-		if distinct[k.identity] > 1 {
-			variants[k.identity] = append(variants[k.identity], key)
+		if distinct[identity] > 1 {
+			variants[identity] = append(variants[identity], key)
 		}
 		src := sdk.LiveSource{
 			Key:        key,
-			Number:     k.entry.Number,
-			Title:      cmp.Or(k.entry.Title, k.entry.GuideName, k.entry.GuideID),
-			ArtworkRef: artworkRef(k.entry.Logo),
+			Number:     e.Number,
+			Title:      cmp.Or(e.Title, e.GuideName, e.GuideID),
+			ArtworkRef: artworkRef(e.Logo),
 			Locator:    key,
 			MaxTunes:   cfg.MaxTunes,
 		}
 		l.sources = append(l.sources, src)
 		l.streams[key] = stream{
-			url: k.url, guideID: k.entry.GuideID, displayNames: [2]string{k.entry.GuideName, k.entry.Title},
-			userAgent: k.entry.UserAgent, referrer: k.entry.Referrer,
+			url: origin, guideID: e.GuideID, displayNames: [2]string{e.GuideName, e.Title},
+			userAgent: e.UserAgent, referrer: e.Referrer,
 		}
-		if k.entry.GuideID != "" {
-			l.byGuideID[k.entry.GuideID] = append(l.byGuideID[k.entry.GuideID], key)
+		if e.GuideID != "" {
+			l.byGuideID[e.GuideID] = append(l.byGuideID[e.GuideID], key)
 		}
 	}
 	// Number positionally only when no emitted source carries a number, so an
@@ -306,6 +296,20 @@ func buildLineup(pl m3u.Playlist, cfg Config) *lineup {
 	}
 	l.conflicts.finish()
 	return l
+}
+
+// entryIdentity returns an entry's identity, variant key and stream origin,
+// or a nil origin when the entry has no usable stream address or nothing to
+// identify it by.
+func entryIdentity(e m3u.Entry) (identity, vk string, origin *url.URL) {
+	identity = cmp.Or(e.GuideID, e.GuideName, e.Title)
+	if identity == "" {
+		return "", "", nil
+	}
+	if origin = streamURL(e.URL); origin == nil {
+		return "", "", nil
+	}
+	return identity, variantKey(identity, e.GuideID, e.Title, e.GuideName), origin
 }
 
 // sourceKey derives a stable key from an entry's guide id, name or title. A

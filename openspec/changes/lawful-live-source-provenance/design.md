@@ -116,7 +116,7 @@ Once a tagged SDK carries the fields and Core enforces them:
 | `Language` | `tvg-language` when it parses as one BCP 47 tag, else unset |
 | `Availability` | unset: playlist text is never authoritative |
 | `CatchUp` | unset: `catchup`/`catchup-source` attributes are untrusted text, and a replay URL is never derived from them |
-| `Protection` | `ProtectionAuthRequired` when the config adds credentials or headers, else `ProtectionUnknown` |
+| `Protection` | `ProtectionAuthRequired` when the stream's own origin carries credentials (userinfo in the stream URL becomes an `Authorization` header at tune time), else `ProtectionUnknown`. `PlaylistHeaders` and `GuideHeaders` only apply to document fetches, and a per-entry User-Agent or Referer is not authentication, so neither decides it |
 
 The Xtream, HDHomeRun and TVHeadend connectors set their own namespaces and upstream ids when their
 host contracts (CORE-3776, CORE-3992, CORE-3777) land. Only a connector whose upstream is

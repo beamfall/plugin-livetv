@@ -15,11 +15,11 @@ other's programmes.
 ## What Changes
 
 - An entry whose identity (guide id, else name, else title) is unique keeps today's `ch-` key.
-- Entries that share an identity get a key derived from the identity plus their case-folded
-  title and name. The key does not depend on playlist order, group or category, and never hashes
+- Entries that share an identity get a `cv-` key derived from the identity plus their
+  case-folded title and name. The key does not depend on playlist order, group or category, and never hashes
   the stream address, which can carry a credential.
 - Entries identical in identity, title and name are one channel: the first in playlist order is
-  kept and the rest are dropped.
+  kept and the rest are dropped. An identity whose entries are all identical keeps its `ch-` key.
 - Display-name guide matching is used only for a one-to-one pair: the guide channel matches
   exactly one source, that source is matched by no other guide channel, the guide channel is not
   claimed by an exact guide id, and the source's own guide id is not in the guide. Everything

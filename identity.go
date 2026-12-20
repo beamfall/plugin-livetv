@@ -58,7 +58,8 @@ func (c *identityConflicts) add(kind IdentityConflictKind, keys []string, count 
 	slices.Sort(keys)
 	keys = slices.Compact(keys)
 	if len(keys) > maxIdentityConflictKey {
-		keys = keys[:maxIdentityConflictKey]
+		// Copy, so the report does not pin the full key list.
+		keys = slices.Clone(keys[:maxIdentityConflictKey])
 	}
 	c.items = append(c.items, IdentityConflict{Kind: kind, Keys: keys, Count: count})
 }
@@ -74,7 +75,8 @@ func (c *identityConflicts) finish() {
 	})
 	if len(c.items) > maxIdentityConflicts {
 		c.dropped = len(c.items) - maxIdentityConflicts
-		c.items = slices.Clip(c.items[:maxIdentityConflicts])
+		// Copy, so the cached lineup does not pin the dropped items.
+		c.items = slices.Clone(c.items[:maxIdentityConflicts])
 	}
 }
 

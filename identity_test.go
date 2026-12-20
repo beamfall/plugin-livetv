@@ -395,3 +395,17 @@ func TestLineupIdentitiesDifferingOnlyInCaseStayApart(t *testing.T) {
 		t.Fatalf("keys depend on order or collapse distinct entries: %v vs %v", forward, swapped)
 	}
 }
+
+func TestLineupNumbersFromEmittedSourcesOnly(t *testing.T) {
+	// A numbered entry past the lineup cap must not suppress positional
+	// numbers on the sources actually emitted.
+	var entries []m3u.Entry
+	for i := range sdk.MaxLineupSources {
+		entries = append(entries, m3u.Entry{GuideID: fmt.Sprint("id-", i), Title: "T", URL: "https://stream.example.test/u"})
+	}
+	entries = append(entries, m3u.Entry{GuideID: "late", Title: "Late", Number: "7", URL: "https://stream.example.test/late"})
+	l := buildLineup(m3u.Playlist{Entries: entries}, Config{})
+	if got := l.sources[len(l.sources)-1].Number; got != fmt.Sprint(sdk.MaxLineupSources) {
+		t.Fatalf("last source number = %q, want %d", got, sdk.MaxLineupSources)
+	}
+}

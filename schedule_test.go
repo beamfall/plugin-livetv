@@ -976,3 +976,27 @@ https://stream.example.test/beta
 		t.Fatalf("Schedule = %v, %v; want an association resource-limit error", slots, err)
 	}
 }
+
+func TestScheduleRepeatedExactChannelClaimsNamesOnce(t *testing.T) {
+	// The same exact channel declared twice is still one claim on "Solo":
+	// with Solo's own guide channel that makes two claims, not three.
+	playlist := `#EXTM3U
+#EXTINF:-1 tvg-id="exact",Exact
+https://stream.example.test/exact
+#EXTINF:-1 tvg-name="Solo",Solo
+https://stream.example.test/solo
+`
+	declare := `<channel id="exact"><display-name>Solo</display-name></channel>`
+	guide := `<tv>` + declare + declare + `<channel id="solo-guide"><display-name>Solo</display-name></channel>` +
+		`<programme channel="solo-guide" start="20261201090000" stop="20261201100000"><title>Show</title></programme></tv>`
+	f := &fakeFetcher{docs: map[string][]byte{testPlaylistURL: []byte(playlist), testGuideURL: []byte(guide)}}
+	p := newTestProvider(t, Config{PlaylistURL: testPlaylistURL, GuideURL: testGuideURL}, f)
+	if _, err := p.Schedule(context.Background(), testWindow); err != nil {
+		t.Fatal(err)
+	}
+	conflicts, _ := p.IdentityConflicts()
+	want := []IdentityConflict{{Kind: ConflictAmbiguousGuideName, Keys: []string{sourceKey("Solo")}, Count: 2}}
+	if fmt.Sprint(conflicts) != fmt.Sprint(want) {
+		t.Fatalf("conflicts = %+v, want one exact and one plain claim %+v", conflicts, want)
+	}
+}

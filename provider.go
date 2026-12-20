@@ -255,7 +255,6 @@ func buildLineup(pl m3u.Playlist, cfg Config) *lineup {
 		}
 		entries = append(entries, kept{entry: e, identity: identity, variantKey: vk, url: origin})
 	}
-	numbered := slices.ContainsFunc(entries, func(k kept) bool { return k.entry.Number != "" })
 	variants := map[string][]string{} // identity -> keys, when shared
 	collapsed := map[string]int{}     // key -> entries collapsed into it
 	for _, k := range entries {
@@ -275,13 +274,9 @@ func buildLineup(pl m3u.Playlist, cfg Config) *lineup {
 		if distinct[k.identity] > 1 {
 			variants[k.identity] = append(variants[k.identity], key)
 		}
-		number := k.entry.Number
-		if !numbered {
-			number = strconv.Itoa(len(l.sources) + 1)
-		}
 		src := sdk.LiveSource{
 			Key:        key,
-			Number:     number,
+			Number:     k.entry.Number,
 			Title:      cmp.Or(k.entry.Title, k.entry.GuideName, k.entry.GuideID),
 			ArtworkRef: artworkRef(k.entry.Logo),
 			Locator:    key,
@@ -294,6 +289,13 @@ func buildLineup(pl m3u.Playlist, cfg Config) *lineup {
 		}
 		if k.entry.GuideID != "" {
 			l.byGuideID[k.entry.GuideID] = append(l.byGuideID[k.entry.GuideID], key)
+		}
+	}
+	// Number positionally only when no emitted source carries a number, so an
+	// entry past the lineup cap or collapsed away cannot suppress numbering.
+	if !slices.ContainsFunc(l.sources, func(s sdk.LiveSource) bool { return s.Number != "" }) {
+		for i := range l.sources {
+			l.sources[i].Number = strconv.Itoa(i + 1)
 		}
 	}
 	for key, extra := range collapsed {
@@ -671,8 +673,9 @@ type guideCollector struct {
 	// exactNameClaims counts, per source key, the exact-id guide channels
 	// whose display names also match it. Those channels never feed the
 	// source by name, but they still make a name match ambiguous.
-	exactNameClaims map[string]int
-	programmes      map[string][]xmltv.Programme
+	exactNameClaims  map[string]int
+	exactNameClaimed map[[2]string]bool // (guide channel id, source key) counted
+	programmes       map[string][]xmltv.Programme
 	// exactGuideIDs also records guide channels with no programmes in the window,
 	// so an exact ID is never replaced by an unrelated same-named channel.
 	exactGuideIDs map[string]bool
@@ -705,7 +708,7 @@ func (g *guideCollector) channel(c xmltv.Channel) error {
 			return err
 		}
 		g.exactGuideIDs[c.ID] = true
-		return g.countExactNameClaims(c.DisplayNames)
+		return g.countExactNameClaims(c.ID, c.DisplayNames)
 	}
 	for _, name := range uniqueFolded(c.DisplayNames...) {
 		keys := g.lineup.keysForDisplayName(name)
@@ -767,23 +770,24 @@ func newGuideCollector(ctx context.Context, l *lineup, window sdk.ScheduleWindow
 		nameKeys: map[string][]string{}, programmes: map[string][]xmltv.Programme{},
 		before: map[string]xmltv.Programme{}, after: map[string]time.Time{},
 		exactGuideIDs: map[string]bool{}, relevant: map[string]bool{},
-		exactNameClaims: map[string]int{},
+		exactNameClaims: map[string]int{}, exactNameClaimed: map[[2]string]bool{},
 	}
 }
 
 // countExactNameClaims records which sources an exact-id channel's display
 // names would match, within the same association budget as name matches.
-func (g *guideCollector) countExactNameClaims(names []string) error {
-	var claimed []string
+// A channel id declared more than once still claims each source once.
+func (g *guideCollector) countExactNameClaims(channelID string, names []string) error {
 	for _, name := range uniqueFolded(names...) {
 		for _, key := range g.lineup.keysForDisplayName(name) {
-			if slices.Contains(claimed, key) {
+			pair := [2]string{channelID, key}
+			if g.exactNameClaimed[pair] {
 				continue
 			}
 			if g.retainedAssociations >= relevantGuideAssociationLimit {
 				return errGuideResourceLimit
 			}
-			claimed = append(claimed, key)
+			g.exactNameClaimed[pair] = true
 			g.exactNameClaims[key]++
 			g.retainedAssociations++
 		}

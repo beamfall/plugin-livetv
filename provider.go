@@ -229,8 +229,8 @@ func buildLineup(pl m3u.Playlist, cfg Config) *lineup {
 	// entries are all identical keeps its plain key.
 	//
 	// Two passes over the parsed playlist: the first counts variants, the
-	// second builds sources. Nothing per entry is retained between them, so a
-	// large playlist of duplicates or filtered entries costs no extra memory.
+	// second builds sources. The first pass retains one map entry per distinct
+	// variant and identity, including filtered entries and those past the cap.
 	seenVariant := map[string]bool{}
 	distinct := map[string]int{} // identity -> distinct variants
 	for _, e := range pl.Entries {

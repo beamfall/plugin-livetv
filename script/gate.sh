@@ -31,6 +31,8 @@ fi
 # <<< machine gate slot
 
 run_contracts() {
+  echo "== gate-affected contract (CORE-4887) =="
+  script/gate-affected_test.sh
   echo "== gate contracts =="
   python3 .github/workflows/coverage_gate_test.py
   echo "== workflow least-authority policy (CORE-0502) =="
@@ -51,6 +53,8 @@ run_govulncheck() {
   go -C tools tool govulncheck -C .. ./...
 }
 
+# run_fast_gate [static]: with "static" (CORE-4887, `make gate-affected-static`) it skips the
+# coverage run, which is the gate's test run; `make gate-affected` runs the tests the change reaches.
 run_fast_gate() {
   echo "== gofmt =="
   fmt_out="$(gofmt -l .)"
@@ -64,19 +68,30 @@ run_fast_gate() {
   go vet ./...
 
   run_contracts
-  run_coverage
+  if [ "${1:-}" = static ]; then
+    echo "== per-package coverage: skipped (static) =="
+  else
+    run_coverage
+  fi
 
   echo "== golangci-lint =="
   golangci-lint run ./...
 
   run_govulncheck
 
-  echo "ALL GATES GREEN"
+  if [ "${1:-}" = static ]; then
+    echo "STATIC GATES GREEN (not a merge gate: run script/gate.sh)"
+  else
+    echo "ALL GATES GREEN"
+  fi
 }
 
 case "${1:-gate}" in
   gate)
     run_fast_gate
+    ;;
+  static)
+    run_fast_gate static
     ;;
   govulncheck)
     run_govulncheck
@@ -92,7 +107,7 @@ case "${1:-gate}" in
     go test -race -count=1 ./...
     ;;
   *)
-    echo "usage: $0 [gate|govulncheck|contracts|coverage|race]" >&2
+    echo "usage: $0 [gate|static|govulncheck|contracts|coverage|race]" >&2
     exit 2
     ;;
 esac

@@ -1,0 +1,10 @@
+{
+  "profile": "corvint-documentation-paths/0",
+  "paths": [
+    "AGENTS.md",
+    "CLA.md",
+    "CLAUDE.md",
+    "CONTRIBUTING.md",
+    "SECURITY.md"
+  ]
+}

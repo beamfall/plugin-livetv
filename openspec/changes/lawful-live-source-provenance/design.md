@@ -1,8 +1,8 @@
 # Design: live source provenance, availability, catch-up and protection
 
 Tickets: CORE-4868 (plugin-sdk fields), CORE-4869 (Core persistence, projection and enforcement),
-CORE-4871 (this plugin's emission). Identity foundation: CORE-4865. Remaining identity work:
-CORE-4867.
+CORE-4871 (this plugin's emission). Identity foundation: CORE-4865 (branch
+`claude/core-4865-lineup-identity`, not yet landed). Remaining identity work: CORE-4867.
 
 This document proposes the wire shape the requirements in `specs/` need. Nothing here ships in
 this plugin until a tagged plugin-sdk release carries the fields and Core stores and enforces them.
@@ -34,7 +34,9 @@ type LiveSource struct {
 
 type LiveProvenance struct {
     Namespace   string // provider namespace: [a-z0-9-]{1,32}, e.g. "m3u", "hdhomerun"
-    UpstreamID  string // the upstream's stable id within Namespace; printable, at most 128 bytes
+    UpstreamID  string // [A-Za-z0-9._-]{1,128}; not unique on its own (every playlist shares
+                       // "m3u", and tvg-id repeats): identity is Namespace + UpstreamID + the
+                       // variant the source Key carries, as the spec requires
     Attribution string // owner-visible credit; printable, at most 200 bytes, no URL
 }
 
@@ -42,7 +44,8 @@ type LiveAvailability struct {
     Territories   []string  // ISO 3166-1 alpha-2, at most 64, sorted, unique; empty: not stated
     NotBefore     time.Time // zero: not stated
     NotAfter      time.Time // zero: not stated
-    Authoritative bool      // true only when an authorized connector supplied it
+    Authoritative bool      // a claim only: Core honours it solely from bundles the host grants
+                            // rights authority (see Core responsibilities)
 }
 
 type LiveCatchUp struct {
@@ -63,12 +66,12 @@ const (
 `LiveSource.Validate` refuses the following. Its error names the key but never a value that could
 be secret:
 
-- a namespace or upstream id outside its charset or length, or an upstream id containing `://`
-  or `@`;
+- a namespace or upstream id outside its charset or length (the upstream id charset excludes
+  `/`, `:`, `@`, `?`, `=` and anything else a URL or token needs);
 - an attribution with a URL, a control character or more than 200 bytes;
 - a country or territory that is not two upper-case ASCII letters, more than 64 territories, or
   duplicates;
-- a language tag that does not parse as BCP 47;
+- a language tag that does not parse as BCP 47 or is longer than 35 bytes;
 - `NotAfter` not after `NotBefore` when both are set;
 - a catch-up window outside 1 minute to 30 days;
 - a protection value outside the enum.
@@ -88,29 +91,37 @@ type LiveReplayResolver interface {
 }
 ```
 
-Core calls it only while `now - programmeStart` is within the source's authoritative
-`CatchUp.Window`, and the provider checks the window again at resolve time. The returned origin is
+Core calls it only when `programmeStart` is the start of a Schedule slot it holds for that
+source, the slot has started (`programmeStart <= now`, so a future programme is never "within"
+the window), and `now - programmeStart` is within the source's authoritative `CatchUp.Window`.
+The provider checks the same conditions again at resolve time. The returned origin is
 short-lived: Core must not persist it, cache it past the request, or put it in an API response.
 
 ## Core responsibilities (CORE-4869)
 
 - Store the new fields with the source, keep them across refresh and backup, and project them
   through the API unchanged apart from redaction.
+- Treat `Authoritative` as a claim. Core honours it only from a bundle the host grants rights
+  authority (a host-side capability the bundle declares and the owner approves), and ignores it
+  from every other provider, including the owner's own M3U playlist.
 - Refuse a new tune when the source carries an authoritative availability that excludes the
-  current time or the viewer's resolved territory, with a typed refusal. Unknown availability is
-  not a refusal, but clients label it unknown.
+  current time or the viewer's resolved territory, with a typed refusal. When authoritative
+  `Territories` is non-empty and the viewer's territory is unknown, refuse too (fail closed).
+  Unknown availability is not a refusal, but clients label it unknown.
 - Refuse playback of `ProtectionDRMUnsupported` with a typed unsupported-protection reason.
 - Offer replay only through `LiveReplayResolver` and only within the authoritative window.
 - Keep Core vocabulary domain-neutral: these are source metadata fields, not "Live TV" concepts.
 
 ## This plugin's emission (CORE-4871)
 
-Once a tagged SDK carries the fields and Core enforces them:
+Once a tagged SDK carries the fields and Core enforces them. `m3u.Entry` does not read
+`tvg-country` or `tvg-language` today; CORE-4871 adds both to the parser, bounded like the other
+attributes.
 
 | Field | M3U/XMLTV source |
 |---|---|
 | `Provenance.Namespace` | `"m3u"` |
-| `Provenance.UpstreamID` | `tvg-id` only when it passes the `UpstreamID` rules above (printable, at most 128 bytes, no `://` or `@`), else unset; the CORE-4865 key already covers identity |
+| `Provenance.UpstreamID` | `tvg-id` only when it passes the `UpstreamID` rules above (`[A-Za-z0-9._-]`, at most 128 bytes), else unset; the CORE-4865 key carries the variant |
 | `Provenance.Attribution` | unset: a playlist is the owner's own list, not a credited feed |
 | `Country` | `tvg-country` when it is exactly one valid alpha-2 code, else unset |
 | `Language` | `tvg-language` when it parses as one BCP 47 tag, else unset |
@@ -124,9 +135,9 @@ authorized to state rights may set `Authoritative`.
 
 ## Risks
 
-- A provider can lie in authoritative fields. Only connectors the owner explicitly connected can
-  set them, and Core still applies its own policy.
-- Territory enforcement needs a viewer territory. Until Core resolves one, it enforces only time
-  windows and reports territory as unknown.
+- A provider can lie in authoritative fields. Core honours them only from bundles granted rights
+  authority host-side, never from the provider's own say-so, and still applies its own policy.
+- Territory enforcement needs a viewer territory. Until Core resolves one, a source with
+  authoritative territories is refused (fail closed); time windows are enforced regardless.
 - Adding fields to `LiveSource` is additive for Go callers, but plugins built against an older SDK
   emit none of them, so Core must keep the unknown path.

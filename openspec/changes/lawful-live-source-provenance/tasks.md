@@ -11,7 +11,7 @@
 - [ ] Add the explicitly user-connected LAN tuner/DVR seam from #9.
 - [ ] Add bounded user-connected Xtream ingestion from #10.
 - [ ] Add deterministic provider-scoped dedupe and owner aliasing from #12. Deterministic keys,
-  duplicate collapse and one-to-one guide names land in CORE-4865; host conflict surface, owner
+  duplicate collapse and one-to-one guide names are built in CORE-4865 (not yet landed); host conflict surface, owner
   aliases, failover and guide overrides remain in CORE-4867.
 
 ## 3. Verification

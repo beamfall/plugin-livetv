@@ -34,12 +34,13 @@ func TestLineupFromPlaylist(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	news, sport, kids := sourceKey("news.example"), sourceKey("sport.example"), sourceKey("Kids")
+	news, backup := fixtureNewsKeys()
+	sport, kids := sourceKey("sport.example"), sourceKey("Kids")
 	want := []sdk.LiveSource{
 		{Key: news, Number: "101", Title: "Example News", ArtworkRef: "https://img.example.test/news.png", Locator: news, MaxTunes: 2},
 		{Key: sport, Number: "102", Title: "Example Sport", Locator: sport, MaxTunes: 2},
 		{Key: kids, Title: "Kids Channel", Locator: kids, MaxTunes: 2},
-		{Key: news + "-2", Title: "Example News Backup", Locator: news + "-2", MaxTunes: 2},
+		{Key: backup, Title: "Example News Backup", Locator: backup, MaxTunes: 2},
 	}
 	if fmt.Sprint(got) != fmt.Sprint(want) {
 		t.Fatalf("Lineup() =\n%v\nwant\n%v", got, want)
@@ -53,6 +54,12 @@ func TestLineupFromPlaylist(t *testing.T) {
 	if len(f.calls) != 1 || f.calls[0].maxBytes != MaxPlaylistBytes || f.calls[0].headers["Authorization"] != testSecret {
 		t.Fatalf("fetch calls = %+v", f.calls)
 	}
+}
+
+// fixtureNewsKeys are the keys of the fixture's two entries sharing the
+// news.example guide id.
+func fixtureNewsKeys() (news, backup string) {
+	return variantKey("news.example", "Example News", ""), variantKey("news.example", "Example News Backup", "")
 }
 
 func BenchmarkBuildLineup(b *testing.B) {
@@ -142,7 +149,8 @@ func TestResolve(t *testing.T) {
 	ctx := context.Background()
 
 	// Resolve with no cached lineup fetches the playlist.
-	news, err := p.Resolve(ctx, sourceKey("news.example"))
+	newsKey, _ := fixtureNewsKeys()
+	news, err := p.Resolve(ctx, newsKey)
 	if err != nil {
 		t.Fatal(err)
 	}

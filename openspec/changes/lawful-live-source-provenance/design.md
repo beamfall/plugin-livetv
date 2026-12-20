@@ -34,7 +34,7 @@ type LiveSource struct {
 
 type LiveProvenance struct {
     Namespace   string // provider namespace: [a-z0-9-]{1,32}, e.g. "m3u", "hdhomerun"
-    UpstreamID  string // [A-Za-z0-9._-]{1,128}; not unique on its own (every playlist shares
+    UpstreamID  string // "" when the upstream has none, else [A-Za-z0-9._-]{1,128}; not unique on its own (every playlist shares
                        // "m3u", and tvg-id repeats): identity is Namespace + UpstreamID + the
                        // variant the source Key carries, as the spec requires
     Attribution string // owner-visible credit; printable, at most 200 bytes, no URL

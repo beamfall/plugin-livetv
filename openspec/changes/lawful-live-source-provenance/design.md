@@ -94,7 +94,10 @@ type LiveReplayResolver interface {
 Core calls it only when `programmeStart` is the start of a Schedule slot it holds for that
 source, the slot has started (`programmeStart <= now`, so a future programme is never "within"
 the window), and `now - programmeStart` is within the source's authoritative `CatchUp.Window`.
-The provider checks the same conditions again at resolve time. The returned origin is
+The provider checks the same conditions again at resolve time. Replay is playback, so
+it must also pass every availability check a new tune does, evaluated at request time: an
+authoritative `NotBefore`/`NotAfter` that excludes now, or authoritative `Territories` that exclude
+the viewer or meet an unknown viewer territory, refuses replay even inside the catch-up window. The returned origin is
 short-lived: Core must not persist it, cache it past the request, or put it in an API response.
 
 ## Core responsibilities (CORE-4869)
@@ -109,7 +112,8 @@ short-lived: Core must not persist it, cache it past the request, or put it in a
   `Territories` is non-empty and the viewer's territory is unknown, refuse too (fail closed).
   Unknown availability is not a refusal, but clients label it unknown.
 - Refuse playback of `ProtectionDRMUnsupported` with a typed unsupported-protection reason.
-- Offer replay only through `LiveReplayResolver` and only within the authoritative window.
+- Offer replay only through `LiveReplayResolver`, only within the authoritative window, and only
+  when the same availability checks as a new tune pass.
 - Keep Core vocabulary domain-neutral: these are source metadata fields, not "Live TV" concepts.
 
 ## This plugin's emission (CORE-4871)

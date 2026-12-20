@@ -104,17 +104,19 @@ func (p *Provider) IdentityConflicts() (conflicts []IdentityConflict, unlisted i
 }
 
 // variantKey derives the key of an entry that shares its identity with other
-// entries, from the entry's raw guide id and its case-folded title and name,
-// so entries whose identity came from different fields stay apart. It
+// entries, from the raw identity, the raw guide id and the case-folded title
+// and name. The raw identity keeps entries of different identities apart,
+// even ones that differ only in case, and the guide id keeps apart identities
+// spelled alike but taken from different fields. It
 // deliberately leaves out the stream address, which can carry a credential in
 // its path, and the group, which providers reshuffle. The "cv-" prefix keeps
 // variant keys apart from plain ones: a hostile identity spelled like another
 // entry's hash input still cannot take its key.
-func variantKey(guideID, title, name string) string {
+func variantKey(identity, guideID, title, name string) string {
 	h := sha256.New()
-	for _, part := range [...]string{guideID, foldName(title), foldName(name)} {
+	for _, part := range [...]string{identity, guideID, foldName(title), foldName(name)} {
 		// Length-prefix each part so no choice of text makes two different
-		// triples hash the same input.
+		// tuples hash the same input.
 		h.Write(binary.AppendUvarint(nil, uint64(len(part))))
 		h.Write([]byte(part))
 	}

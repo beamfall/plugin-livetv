@@ -112,19 +112,21 @@ func TestVariantKeyIsUnambiguous(t *testing.T) {
 	// Length prefixes keep part boundaries: moving text between parts, or
 	// hiding a separator in it, never reproduces another entry's key.
 	keys := []string{
-		variantKey("a", "b\x00c", ""),
-		variantKey("a", "b", "c"),
-		variantKey("a\x00b", "c", ""),
-		variantKey("a", "", "b"),
-		variantKey("a", "b", ""),
+		variantKey("a", "", "b\x00c", ""),
+		variantKey("a", "", "b", "c"),
+		variantKey("a\x00b", "", "c", ""),
+		variantKey("a", "", "", "b"),
+		variantKey("a", "", "b", ""),
+		variantKey("a", "b", "", ""),
+		variantKey("", "a", "b", ""),
 	}
 	if len(slices.Compact(slices.Sorted(slices.Values(keys)))) != len(keys) {
 		t.Fatalf("variant keys collide: %v", keys)
 	}
-	if variantKey("a", " Title ", "NAME") != variantKey("a", "title", "name") {
+	if variantKey("a", "", " Title ", "NAME") != variantKey("a", "", "title", "name") {
 		t.Fatal("variant key is not case-folded and trimmed")
 	}
-	if strings.HasPrefix(variantKey("a", "b", "c"), "ch-") {
+	if strings.HasPrefix(variantKey("a", "", "b", "c"), "ch-") {
 		t.Fatal("variant keys share the plain key prefix")
 	}
 }
@@ -215,7 +217,7 @@ func TestScheduleSharedGuideIDStillFeedsEveryVariant(t *testing.T) {
 		t.Fatalf("Schedule = %+v, want two slots", slots)
 	}
 	keys := []string{slots[0].SourceKey, slots[1].SourceKey}
-	want := []string{variantKey("shared", "East", ""), variantKey("shared", "West", "")}
+	want := []string{variantKey("shared", "shared", "East", ""), variantKey("shared", "shared", "West", "")}
 	slices.Sort(want)
 	if fmt.Sprint(keys) != fmt.Sprint(want) {
 		t.Fatalf("Schedule keys = %v, want %v", keys, want)
@@ -328,7 +330,7 @@ func TestLineupKeepsIdentitiesFromDifferentFieldsApart(t *testing.T) {
 	byID := "#EXTINF:-1 tvg-id=\"CNN\" tvg-name=\"CNN\",CNN\nhttps://stream.example.test/id\n"
 	guide := `<tv><channel id="CNN"><display-name>CNN International</display-name></channel>
 		<programme channel="CNN" start="20261201090000" stop="20261201100000"><title>Exact</title></programme></tv>`
-	want := variantKey("CNN", "CNN", "CNN")
+	want := variantKey("CNN", "CNN", "CNN", "CNN")
 	for _, playlist := range []string{"#EXTM3U\n" + byName + byID, "#EXTM3U\n" + byID + byName} {
 		f := &fakeFetcher{docs: map[string][]byte{testPlaylistURL: []byte(playlist), testGuideURL: []byte(guide)}}
 		p := newTestProvider(t, Config{PlaylistURL: testPlaylistURL, GuideURL: testGuideURL}, f)
@@ -366,5 +368,27 @@ func TestLineupCapCountsSourcesNotCollapsedEntries(t *testing.T) {
 	l := buildLineup(m3u.Playlist{Entries: entries}, Config{})
 	if len(l.sources) != sdk.MaxLineupSources {
 		t.Fatalf("sources = %d, want %d", len(l.sources), sdk.MaxLineupSources)
+	}
+}
+
+func TestLineupIdentitiesDifferingOnlyInCaseStayApart(t *testing.T) {
+	// "bbc" and "BBC" are different identities whose News entries fold to the
+	// same title and name. Neither may change the other's keys or swallow a
+	// distinct entry, whatever the playlist order (CORE-4865 review).
+	a := m3u.Entry{GuideName: "bbc", Title: "News", URL: "https://stream.example.test/a"}
+	b := m3u.Entry{GuideName: "BBC", Title: "News", URL: "https://stream.example.test/b"}
+	c := m3u.Entry{GuideName: "BBC", Title: "Sport", URL: "https://stream.example.test/c"}
+	keys := func(entries ...m3u.Entry) []string {
+		l := buildLineup(m3u.Playlist{Entries: entries}, Config{})
+		out := make([]string, 0, len(l.sources))
+		for _, s := range l.sources {
+			out = append(out, s.Key)
+		}
+		slices.Sort(out)
+		return out
+	}
+	forward, swapped := keys(a, b, c), keys(b, a, c)
+	if len(forward) != 3 || fmt.Sprint(forward) != fmt.Sprint(swapped) {
+		t.Fatalf("keys depend on order or collapse distinct entries: %v vs %v", forward, swapped)
 	}
 }

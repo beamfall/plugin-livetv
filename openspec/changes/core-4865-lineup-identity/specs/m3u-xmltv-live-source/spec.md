@@ -4,9 +4,9 @@
 
 `Provider.Lineup` SHALL give an entry whose guide id, name or title is unique in the lineup the
 key derived from that identity alone, and SHALL give entries that share an identity keys derived
-from the identity and their case-folded title and name. Keys SHALL NOT depend on playlist order,
+from the identity, their guide id and their case-folded title and name. Keys SHALL NOT depend on playlist order,
 group or category and SHALL NOT be derived from the stream address. Entries identical in identity,
-title and name SHALL become one Live Source.
+guide id, title and name SHALL become one Live Source.
 
 #### Scenario: Reordered playlist
 

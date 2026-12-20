@@ -245,7 +245,7 @@ func buildLineup(pl m3u.Playlist, cfg Config) *lineup {
 		if identity == "" {
 			continue
 		}
-		vk := variantKey(e.GuideID, e.Title, e.GuideName)
+		vk := variantKey(identity, e.GuideID, e.Title, e.GuideName)
 		if !seenVariant[vk] {
 			seenVariant[vk] = true
 			distinct[identity]++

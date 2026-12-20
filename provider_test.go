@@ -59,7 +59,7 @@ func TestLineupFromPlaylist(t *testing.T) {
 // fixtureNewsKeys are the keys of the fixture's two entries sharing the
 // news.example guide id.
 func fixtureNewsKeys() (news, backup string) {
-	return variantKey("news.example", "Example News", ""), variantKey("news.example", "Example News Backup", "")
+	return variantKey("news.example", "news.example", "Example News", ""), variantKey("news.example", "news.example", "Example News Backup", "")
 }
 
 func BenchmarkBuildLineup(b *testing.B) {

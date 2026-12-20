@@ -124,7 +124,7 @@ attributes.
 | `Provenance.UpstreamID` | `tvg-id` only when it passes the `UpstreamID` rules above (`[A-Za-z0-9._-]`, at most 128 bytes), else unset; the CORE-4865 key carries the variant |
 | `Provenance.Attribution` | unset: a playlist is the owner's own list, not a credited feed |
 | `Country` | `tvg-country` when it is exactly one valid alpha-2 code, else unset |
-| `Language` | `tvg-language` when it parses as one BCP 47 tag, else unset |
+| `Language` | `tvg-language` when it parses as one BCP 47 tag of at most 35 bytes, else unset (a longer valid tag is dropped, not truncated) |
 | `Availability` | unset: playlist text is never authoritative |
 | `CatchUp` | unset: `catchup`/`catchup-source` attributes are untrusted text, and a replay URL is never derived from them |
 | `Protection` | `ProtectionAuthRequired` when the stream's own origin carries credentials (userinfo in the stream URL becomes an `Authorization` header at tune time), else `ProtectionUnknown`. `PlaylistHeaders` and `GuideHeaders` only apply to document fetches, and a per-entry User-Agent or Referer is not authentication, so neither decides it |

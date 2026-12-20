@@ -63,9 +63,12 @@ json.dump({"scope": sys.argv[2], "reason": "stub reason", "units": [{"unit": u} 
 fi
 [ -f "$manifest" ] || { echo "stub: bound manifest missing" >&2; exit 9; }
 if [ -n "${STUB_SLEEP:-}" ]; then
-  trap 'echo "corvint got TERM" >> "$STUB_LOG"; exit 143' TERM
+  child=""
+  trap 'echo "corvint got TERM" >> "$STUB_LOG"; [ -z "$child" ] || { kill "$child" 2>/dev/null; wait "$child"; }; exit 143' TERM
+  sleep "$STUB_SLEEP" &
+  child=$!
   echo ready > "$STUB_READY"
-  sleep "$STUB_SLEEP" & wait $!
+  wait "$child"
 fi
 exit "${STUB_STATUS:-0}"
 STUB

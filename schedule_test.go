@@ -953,3 +953,26 @@ func BenchmarkScheduleJoinInFlight(b *testing.B) {
 		p.mu.Unlock()
 	}
 }
+
+func TestScheduleBoundsExactChannelNameClaims(t *testing.T) {
+	// An exact channel's display names count against the association budget
+	// too; two names reaching the same source count once.
+	old := relevantGuideAssociationLimit
+	relevantGuideAssociationLimit = 1
+	t.Cleanup(func() { relevantGuideAssociationLimit = old })
+	playlist := `#EXTM3U
+#EXTINF:-1 tvg-id="exact",Exact
+https://stream.example.test/exact
+#EXTINF:-1 tvg-name="Alpha",Alpha Title
+https://stream.example.test/alpha
+#EXTINF:-1 tvg-name="Beta",Beta
+https://stream.example.test/beta
+`
+	guide := `<tv><channel id="exact"><display-name>Alpha</display-name><display-name>Alpha Title</display-name><display-name>Beta</display-name></channel></tv>`
+	f := &fakeFetcher{docs: map[string][]byte{testPlaylistURL: []byte(playlist), testGuideURL: []byte(guide)}}
+	p := newTestProvider(t, Config{PlaylistURL: testPlaylistURL, GuideURL: testGuideURL}, f)
+	slots, err := p.Schedule(context.Background(), testWindow)
+	if slots != nil || !errors.Is(err, errGuideResourceLimit) {
+		t.Fatalf("Schedule = %v, %v; want an association resource-limit error", slots, err)
+	}
+}

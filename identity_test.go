@@ -154,6 +154,8 @@ func TestScheduleNameMatchingIsOneToOne(t *testing.T) {
 		`<channel id="solo-guide"><display-name>SOLO</display-name></channel>` + programme("solo-guide", "Solo show") +
 		`<channel id="exact"><display-name>Exact</display-name><display-name>Shadow</display-name></channel>` +
 		programme("exact", "Exact show") +
+		// An exact channel also named "Shadow" makes this match ambiguous.
+		`<channel id="shadow-guide"><display-name>Shadow</display-name></channel>` + programme("shadow-guide", "Leak") +
 		"</tv>"
 	f := &fakeFetcher{docs: map[string][]byte{testPlaylistURL: []byte(playlist), testGuideURL: []byte(guide)}}
 	p := newTestProvider(t, Config{PlaylistURL: testPlaylistURL, GuideURL: testGuideURL}, f)
@@ -182,6 +184,7 @@ func TestScheduleNameMatchingIsOneToOne(t *testing.T) {
 	wantAmbiguous := []IdentityConflict{
 		{Kind: ConflictAmbiguousGuideName, Keys: regional, Count: 1},
 		{Kind: ConflictAmbiguousGuideName, Keys: []string{sourceKey("Contested")}, Count: 2},
+		{Kind: ConflictAmbiguousGuideName, Keys: []string{sourceKey("Shadow")}, Count: 2},
 	}
 	sortConflictsForTest(wantAmbiguous)
 	if fmt.Sprint(ambiguous) != fmt.Sprint(wantAmbiguous) {

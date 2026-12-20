@@ -584,12 +584,7 @@ func (p *Provider) loadSchedule(ctx context.Context, l *lineup, window sdk.Sched
 	if err != nil {
 		return nil, err
 	}
-	g := guideCollector{
-		ctx: ctx, lineup: l, window: window,
-		nameKeys: map[string][]string{}, programmes: map[string][]xmltv.Programme{},
-		before: map[string]xmltv.Programme{}, after: map[string]time.Time{},
-		exactGuideIDs: map[string]bool{}, relevant: map[string]bool{},
-	}
+	g := newGuideCollector(ctx, l, window)
 	if err := xmltv.ParseContext(ctx, r, xmltv.Handler{Channel: g.channel, Programme: g.programme}); err != nil {
 		if errors.Is(err, errTooLarge) {
 			return nil, &fetchError{document: "guide", cause: err}
@@ -669,11 +664,15 @@ func (c *cappedReader) Read(b []byte) (int, error) {
 // guideCollector gathers the programmes of guide channels that map to Live
 // Sources and might overlap the window.
 type guideCollector struct {
-	ctx        context.Context
-	lineup     *lineup
-	window     sdk.ScheduleWindow
-	nameKeys   map[string][]string // guide channel id -> keys matched by display name
-	programmes map[string][]xmltv.Programme
+	ctx      context.Context
+	lineup   *lineup
+	window   sdk.ScheduleWindow
+	nameKeys map[string][]string // guide channel id -> keys matched by display name
+	// exactNameClaims counts, per source key, the exact-id guide channels
+	// whose display names also match it. Those channels never feed the
+	// source by name, but they still make a name match ambiguous.
+	exactNameClaims map[string]int
+	programmes      map[string][]xmltv.Programme
 	// exactGuideIDs also records guide channels with no programmes in the window,
 	// so an exact ID is never replaced by an unrelated same-named channel.
 	exactGuideIDs map[string]bool
@@ -706,7 +705,7 @@ func (g *guideCollector) channel(c xmltv.Channel) error {
 			return err
 		}
 		g.exactGuideIDs[c.ID] = true
-		return nil
+		return g.countExactNameClaims(c.DisplayNames)
 	}
 	for _, name := range uniqueFolded(c.DisplayNames...) {
 		keys := g.lineup.keysForDisplayName(name)
@@ -762,10 +761,41 @@ func (g *guideCollector) keys(channelID string) []string {
 // own guide id is not in the guide. Anything else is left unmatched, and a
 // name shared by several sources or channels is recorded, so same-named
 // regional channels never show each other's programmes (CORE-4865).
+func newGuideCollector(ctx context.Context, l *lineup, window sdk.ScheduleWindow) guideCollector {
+	return guideCollector{
+		ctx: ctx, lineup: l, window: window,
+		nameKeys: map[string][]string{}, programmes: map[string][]xmltv.Programme{},
+		before: map[string]xmltv.Programme{}, after: map[string]time.Time{},
+		exactGuideIDs: map[string]bool{}, relevant: map[string]bool{},
+		exactNameClaims: map[string]int{},
+	}
+}
+
+// countExactNameClaims records which sources an exact-id channel's display
+// names would match, within the same association budget as name matches.
+func (g *guideCollector) countExactNameClaims(names []string) error {
+	var claimed []string
+	for _, name := range uniqueFolded(names...) {
+		for _, key := range g.lineup.keysForDisplayName(name) {
+			if slices.Contains(claimed, key) {
+				continue
+			}
+			if g.retainedAssociations >= relevantGuideAssociationLimit {
+				return errGuideResourceLimit
+			}
+			claimed = append(claimed, key)
+			g.exactNameClaims[key]++
+			g.retainedAssociations++
+		}
+	}
+	return nil
+}
+
 func (g *guideCollector) resolveNames() {
 	g.nameMatch = map[string]string{}
-	claims := map[string]int{} // source key -> guide channels naming it
-	// nameKeys never holds an exact-id channel: channel() returns early.
+	// claims counts, per source key, every guide channel naming it: exact-id
+	// channels (counted in channel()) and the rest (nameKeys).
+	claims := maps.Clone(g.exactNameClaims)
 	for _, keys := range g.nameKeys {
 		for _, key := range keys {
 			claims[key]++

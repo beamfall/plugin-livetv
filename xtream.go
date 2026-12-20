@@ -441,12 +441,7 @@ func (p *XtreamProvider) scheduleFoundation(ctx context.Context, window sdk.Sche
 	if err != nil {
 		return nil, err
 	}
-	collector := guideCollector{
-		ctx: ctx, lineup: snapshot.guide, window: window,
-		nameKeys: map[string][]string{}, programmes: map[string][]xmltv.Programme{},
-		before: map[string]xmltv.Programme{}, after: map[string]time.Time{},
-		exactGuideIDs: map[string]bool{}, relevant: map[string]bool{},
-	}
+	collector := newGuideCollector(ctx, snapshot.guide, window)
 	if err := xmltv.ParseContext(ctx, r, xmltv.Handler{Channel: collector.channel, Programme: collector.programme}); err != nil {
 		if errors.Is(err, errTooLarge) {
 			return nil, ErrXtreamResourceLimit

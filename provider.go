@@ -159,7 +159,7 @@ type lineup struct {
 	conflicts     identityConflicts   // fixed once built
 
 	guideMu        sync.Mutex
-	guideConflicts identityConflicts // from the last guide read
+	guideConflicts identityConflicts // from the last successful guide read
 }
 
 func (l *lineup) setGuideConflicts(c identityConflicts) {
@@ -222,19 +222,21 @@ func buildLineup(pl m3u.Playlist, cfg Config) *lineup {
 		guideHints: pl.GuideURLs,
 	}
 	type kept struct {
-		entry    m3u.Entry
-		identity string
-		url      *url.URL
+		entry      m3u.Entry
+		identity   string
+		variantKey string
+		url        *url.URL
 	}
+	// Entries sharing an identity get keys from their guide id, title and
+	// name rather than their position, so reordering or regrouping a playlist
+	// never moves a key to another stream (CORE-4865). Shared identities are
+	// found across every valid entry, before the group filter, so moving a
+	// sibling to another group does not change a key either. An identity whose
+	// entries are all identical keeps its plain key.
 	var entries []kept
-	numbered := false
+	seenVariant := map[string]bool{}
+	distinct := map[string]int{} // identity -> distinct variants
 	for _, e := range pl.Entries {
-		if len(entries) == sdk.MaxLineupSources {
-			break
-		}
-		if len(cfg.Groups) > 0 && !slices.ContainsFunc(cfg.Groups, func(g string) bool { return strings.EqualFold(g, e.Group) }) {
-			continue
-		}
 		origin := streamURL(e.URL)
 		if origin == nil {
 			continue
@@ -243,35 +245,32 @@ func buildLineup(pl m3u.Playlist, cfg Config) *lineup {
 		if identity == "" {
 			continue
 		}
-		entries = append(entries, kept{entry: e, identity: identity, url: origin})
-		numbered = numbered || e.Number != ""
-	}
-	// Entries sharing an identity get keys from their title and name rather
-	// than their position, so reordering or regrouping a playlist never moves
-	// a key to another stream (CORE-4865).
-	// An identity whose entries are all identical keeps its plain key.
-	variantKeys := make([]string, len(entries))
-	seenVariant := map[string]bool{}
-	distinct := map[string]int{} // identity -> distinct variants
-	for i, k := range entries {
-		variantKeys[i] = variantKey(k.identity, k.entry.Title, k.entry.GuideName)
-		if !seenVariant[variantKeys[i]] {
-			seenVariant[variantKeys[i]] = true
-			distinct[k.identity]++
+		vk := variantKey(e.GuideID, e.Title, e.GuideName)
+		if !seenVariant[vk] {
+			seenVariant[vk] = true
+			distinct[identity]++
 		}
+		if len(cfg.Groups) > 0 && !slices.ContainsFunc(cfg.Groups, func(g string) bool { return strings.EqualFold(g, e.Group) }) {
+			continue
+		}
+		entries = append(entries, kept{entry: e, identity: identity, variantKey: vk, url: origin})
 	}
+	numbered := slices.ContainsFunc(entries, func(k kept) bool { return k.entry.Number != "" })
 	variants := map[string][]string{} // identity -> keys, when shared
 	collapsed := map[string]int{}     // key -> entries collapsed into it
-	for i, k := range entries {
+	for _, k := range entries {
 		key := sourceKey(k.identity)
 		if distinct[k.identity] > 1 {
-			key = variantKeys[i]
+			key = k.variantKey
 		}
 		if _, dup := l.streams[key]; dup {
-			// Identical identity, title and name: the same channel listed
+			// Identical guide id, title and name: the same channel listed
 			// twice. Keep the first in playlist order.
 			collapsed[key]++
 			continue
+		}
+		if len(l.sources) == sdk.MaxLineupSources {
+			break
 		}
 		if distinct[k.identity] > 1 {
 			variants[k.identity] = append(variants[k.identity], key)
@@ -758,28 +757,25 @@ func (g *guideCollector) keys(channelID string) []string {
 
 // resolveNames settles display-name matches after the whole guide is read,
 // when every exact guide id is known. A guide channel feeds a source by name
-// only when the pair is one to one: the channel names exactly one source
-// whose own guide id is not in the guide, and no other guide channel names
-// that source. Anything else is recorded and left unmatched, so same-named
+// only when the pair is one to one: the channel's names match exactly one
+// source, no other guide channel's names match that source, and the source's
+// own guide id is not in the guide. Anything else is left unmatched, and a
+// name shared by several sources or channels is recorded, so same-named
 // regional channels never show each other's programmes (CORE-4865).
 func (g *guideCollector) resolveNames() {
 	g.nameMatch = map[string]string{}
-	candidates := map[string][]string{}
 	claims := map[string]int{} // source key -> guide channels naming it
 	// nameKeys never holds an exact-id channel: channel() returns early.
-	for channelID, keys := range g.nameKeys {
+	for _, keys := range g.nameKeys {
 		for _, key := range keys {
-			if !g.exactGuideIDs[g.lineup.streams[key].guideID] {
-				candidates[channelID] = append(candidates[channelID], key)
-				claims[key]++
-			}
+			claims[key]++
 		}
 	}
-	for channelID, keys := range candidates {
+	for channelID, keys := range g.nameKeys {
 		switch {
 		case len(keys) > 1:
 			g.conflicts.add(ConflictAmbiguousGuideName, keys, 1)
-		case claims[keys[0]] == 1:
+		case claims[keys[0]] == 1 && !g.exactGuideIDs[g.lineup.streams[keys[0]].guideID]:
 			g.nameMatch[channelID] = keys[0]
 		}
 	}

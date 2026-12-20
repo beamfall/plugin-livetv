@@ -186,7 +186,7 @@ func TestScheduleNameMatchingIsOneToOne(t *testing.T) {
 		t.Fatalf("ambiguous conflicts = %+v, want %+v", ambiguous, wantAmbiguous)
 	}
 	report := fmt.Sprintf("%+v", conflicts)
-	for _, leak := range []string{"Regional", "Contested", "contested", "c1", "stream.example.test", "regional"} {
+	for _, leak := range []string{"Regional", "Contested", "contested", "solo-guide", "stream.example.test", "regional"} {
 		if strings.Contains(report, leak) {
 			t.Fatalf("conflict report leaks %q: %s", leak, report)
 		}
@@ -211,10 +211,13 @@ func TestScheduleSharedGuideIDStillFeedsEveryVariant(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if len(slots) != 2 {
+		t.Fatalf("Schedule = %+v, want two slots", slots)
+	}
 	keys := []string{slots[0].SourceKey, slots[1].SourceKey}
 	want := []string{variantKey("shared", "East", ""), variantKey("shared", "West", "")}
 	slices.Sort(want)
-	if len(slots) != 2 || fmt.Sprint(keys) != fmt.Sprint(want) {
+	if fmt.Sprint(keys) != fmt.Sprint(want) {
 		t.Fatalf("Schedule keys = %v, want %v", keys, want)
 	}
 	conflicts, _ := p.IdentityConflicts()
@@ -258,7 +261,7 @@ func TestIdentityConflictsAreBoundedAndOrdered(t *testing.T) {
 		}
 	}
 	if len(forward.sources) != len(entries)-1 || len(forward.sources) > sdk.MaxLineupSources {
-		t.Fatalf("sources = %d, want %d", len(forward.sources), len(entries))
+		t.Fatalf("sources = %d, want %d", len(forward.sources), len(entries)-1)
 	}
 }
 
@@ -294,5 +297,74 @@ func TestScheduleExactProgrammesWithoutChannelBlockNameFallback(t *testing.T) {
 		Schedule(context.Background(), testWindow)
 	if err != nil || len(slots) != 1 || slots[0].Title != "Own" {
 		t.Fatalf("Schedule = %+v, %v; want only the exact programme", slots, err)
+	}
+}
+
+func TestScheduleNameMatchCountsSourcesWithExactGuide(t *testing.T) {
+	// London has its own guide channel; the other "BBC One" has none. A guide
+	// channel named "BBC One" for some other region names both sources, so it
+	// must feed neither.
+	playlist := "#EXTM3U\n" +
+		"#EXTINF:-1 tvg-id=\"bbc1.london\",BBC One\nhttps://stream.example.test/london\n" +
+		"#EXTINF:-1,BBC One\nhttps://stream.example.test/unknown\n"
+	guide := `<tv><channel id="bbc1.london"><display-name>London</display-name></channel>
+		<channel id="bbc1.wales"><display-name>BBC One</display-name></channel>
+		<programme channel="bbc1.wales" start="20261201090000" stop="20261201100000"><title>Wales</title></programme></tv>`
+	f := &fakeFetcher{docs: map[string][]byte{testPlaylistURL: []byte(playlist), testGuideURL: []byte(guide)}}
+	p := newTestProvider(t, Config{PlaylistURL: testPlaylistURL, GuideURL: testGuideURL}, f)
+	slots, err := p.Schedule(context.Background(), testWindow)
+	if err != nil || len(slots) != 0 {
+		t.Fatalf("Schedule = %+v, %v; want no slots", slots, err)
+	}
+	conflicts, _ := p.IdentityConflicts()
+	if !slices.ContainsFunc(conflicts, func(c IdentityConflict) bool { return c.Kind == ConflictAmbiguousGuideName }) {
+		t.Fatalf("conflicts = %+v, want an ambiguous guide name", conflicts)
+	}
+}
+
+func TestLineupKeepsIdentitiesFromDifferentFieldsApart(t *testing.T) {
+	// One entry's identity is its name "CNN", the other's its guide id "CNN".
+	byName := "#EXTINF:-1 tvg-name=\"CNN\",CNN\nhttps://stream.example.test/name\n"
+	byID := "#EXTINF:-1 tvg-id=\"CNN\" tvg-name=\"CNN\",CNN\nhttps://stream.example.test/id\n"
+	guide := `<tv><channel id="CNN"><display-name>CNN International</display-name></channel>
+		<programme channel="CNN" start="20261201090000" stop="20261201100000"><title>Exact</title></programme></tv>`
+	want := variantKey("CNN", "CNN", "CNN")
+	for _, playlist := range []string{"#EXTM3U\n" + byName + byID, "#EXTM3U\n" + byID + byName} {
+		f := &fakeFetcher{docs: map[string][]byte{testPlaylistURL: []byte(playlist), testGuideURL: []byte(guide)}}
+		p := newTestProvider(t, Config{PlaylistURL: testPlaylistURL, GuideURL: testGuideURL}, f)
+		sources, err := p.Lineup(context.Background())
+		if err != nil || len(sources) != 2 {
+			t.Fatalf("Lineup = %+v, %v; want two sources", sources, err)
+		}
+		slots, err := p.Schedule(context.Background(), testWindow)
+		if err != nil || len(slots) != 1 || slots[0].SourceKey != want {
+			t.Fatalf("Schedule = %+v, %v; want the exact programme on %s", slots, err, want)
+		}
+	}
+}
+
+func TestLineupKeysIgnoreGroupFilterMembership(t *testing.T) {
+	entry := func(group, title string) string {
+		return fmt.Sprintf("#EXTINF:-1 tvg-id=\"bbc1.uk\" group-title=%q,%s\nhttps://stream.example.test/%s\n", group, title, group)
+	}
+	cfg := Config{Groups: []string{"UK"}}
+	together := lineupKeysByTitle(t, "#EXTM3U\n"+entry("UK", "BBC One London")+entry("UK", "BBC One Wales"), cfg)
+	apart := lineupKeysByTitle(t, "#EXTM3U\n"+entry("UK", "BBC One London")+entry("Regional", "BBC One Wales"), cfg)
+	if together["BBC One London"] != apart["BBC One London"] || len(apart) != 1 {
+		t.Fatalf("regrouping a sibling moved a key: %v vs %v", together, apart)
+	}
+}
+
+func TestLineupCapCountsSourcesNotCollapsedEntries(t *testing.T) {
+	var entries []m3u.Entry
+	for range 10 {
+		entries = append(entries, m3u.Entry{GuideID: "dup", Title: "Dup", URL: "https://stream.example.test/dup"})
+	}
+	for i := range sdk.MaxLineupSources {
+		entries = append(entries, m3u.Entry{GuideID: fmt.Sprint("id-", i), Title: "T", URL: "https://stream.example.test/u"})
+	}
+	l := buildLineup(m3u.Playlist{Entries: entries}, Config{})
+	if len(l.sources) != sdk.MaxLineupSources {
+		t.Fatalf("sources = %d, want %d", len(l.sources), sdk.MaxLineupSources)
 	}
 }

@@ -87,7 +87,7 @@ func (c *identityConflicts) list() []IdentityConflict {
 }
 
 // IdentityConflicts reports the identity conflicts of the last lineup refresh
-// and of the last guide read for that lineup, at most maxIdentityConflicts of
+// and of the last successful guide read for that lineup, at most maxIdentityConflicts of
 // each, and how many more were found and not listed.
 func (p *Provider) IdentityConflicts() (conflicts []IdentityConflict, unlisted int) {
 	l, _ := p.cached()
@@ -104,14 +104,15 @@ func (p *Provider) IdentityConflicts() (conflicts []IdentityConflict, unlisted i
 }
 
 // variantKey derives the key of an entry that shares its identity with other
-// entries, from the identity and the entry's case-folded title and name. It
+// entries, from the entry's raw guide id and its case-folded title and name,
+// so entries whose identity came from different fields stay apart. It
 // deliberately leaves out the stream address, which can carry a credential in
 // its path, and the group, which providers reshuffle. The "cv-" prefix keeps
 // variant keys apart from plain ones: a hostile identity spelled like another
 // entry's hash input still cannot take its key.
-func variantKey(identity, title, name string) string {
+func variantKey(guideID, title, name string) string {
 	h := sha256.New()
-	for _, part := range [...]string{identity, foldName(title), foldName(name)} {
+	for _, part := range [...]string{guideID, foldName(title), foldName(name)} {
 		// Length-prefix each part so no choice of text makes two different
 		// triples hash the same input.
 		h.Write(binary.AppendUvarint(nil, uint64(len(part))))

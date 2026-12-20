@@ -13,6 +13,10 @@ fail() {
   exit 1
 }
 
+# The fixture repository ignores global and system Git config, so a developer's hooks, signing
+# or templates cannot break it.
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+
 repo="$TMP/repo"
 mkdir -p "$repo/script" "$repo/.corvint" "$TMP/bin"
 cp "$ROOT/script/gate-affected.sh" "$repo/script/"

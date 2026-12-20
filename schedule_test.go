@@ -46,20 +46,21 @@ func TestScheduleFromGuide(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	news, sport, kids := sourceKey("news.example"), sourceKey("sport.example"), sourceKey("Kids")
+	news, backup := fixtureNewsKeys()
+	sport, kids := sourceKey("sport.example"), sourceKey("Kids")
 	type row struct {
 		key, title, rating string
 		start, end         time.Time
 	}
 	want := map[row]bool{
-		{news, "Morning Bulletin", "TV-PG", at(9, 0), at(10, 0)}:        true,
-		{news, "Midday", "", at(10, 0), at(11, 0)}:                      true,
-		{news, "Lunchtime", "Unrated-X", at(11, 0), at(12, 0)}:          true,
-		{news + "-2", "Morning Bulletin", "TV-PG", at(9, 0), at(10, 0)}: true,
-		{news + "-2", "Midday", "", at(10, 0), at(11, 0)}:               true,
-		{news + "-2", "Lunchtime", "Unrated-X", at(11, 0), at(12, 0)}:   true,
-		{kids, "Cartoons", "TV-Y", at(9, 30), at(10, 30)}:               true,
-		{sport, "Match", "", at(9, 0), at(10, 0)}:                       true,
+		{news, "Morning Bulletin", "TV-PG", at(9, 0), at(10, 0)}:   true,
+		{news, "Midday", "", at(10, 0), at(11, 0)}:                 true,
+		{news, "Lunchtime", "Unrated-X", at(11, 0), at(12, 0)}:     true,
+		{backup, "Morning Bulletin", "TV-PG", at(9, 0), at(10, 0)}: true,
+		{backup, "Midday", "", at(10, 0), at(11, 0)}:               true,
+		{backup, "Lunchtime", "Unrated-X", at(11, 0), at(12, 0)}:   true,
+		{kids, "Cartoons", "TV-Y", at(9, 30), at(10, 30)}:          true,
+		{sport, "Match", "", at(9, 0), at(10, 0)}:                  true,
 	}
 	if len(got) != len(want) {
 		t.Fatalf("Schedule() returned %d slots, want %d: %+v", len(got), len(want), got)
@@ -344,46 +345,6 @@ func TestScheduleCapsSlotsPerSource(t *testing.T) {
 	}
 	if len(got) != 2*sdk.MaxSlotsPerLiveSource {
 		t.Fatalf("slots = %d, want %d per source", len(got), sdk.MaxSlotsPerLiveSource)
-	}
-}
-
-func TestScheduleCapsSlotsAcrossGuideAliasesForTheSameSource(t *testing.T) {
-	playlist := "#EXTM3U\n#EXTINF:-1 tvg-name=\"One Source\",One Source\nhttps://stream.example.test/live\n"
-	perAlias := sdk.MaxSlotsPerLiveSource/2 + 10
-	var guide strings.Builder
-	guide.WriteString(`<tv>
-		<channel id="later"><display-name>One Source</display-name></channel>
-		<channel id="earlier"><display-name>One Source</display-name></channel>
-		<channel id="no-stop"><display-name>One Source</display-name></channel>
-		<programme channel="no-stop" start="20261201080000"><title>Missing stop</title></programme>`)
-	for _, alias := range []struct {
-		id    string
-		first int
-	}{{"later", 1}, {"earlier", 0}} {
-		for i := range perAlias {
-			start := testWindow.From.Add(time.Duration(alias.first+2*i) * time.Minute)
-			fmt.Fprintf(&guide, `<programme channel="%s" start="%s" stop="%s"><title>Programme</title></programme>`,
-				alias.id, start.Format("20060102150405"), start.Add(time.Minute).Format("20060102150405"))
-		}
-	}
-	guide.WriteString("</tv>")
-	fetcher := &fakeFetcher{docs: map[string][]byte{
-		testPlaylistURL: []byte(playlist),
-		testGuideURL:    []byte(guide.String()),
-	}}
-	window := sdk.ScheduleWindow{From: testWindow.From, To: testWindow.From.Add(7 * 24 * time.Hour)}
-	provider := newTestProvider(t, Config{PlaylistURL: testPlaylistURL, GuideURL: testGuideURL}, fetcher)
-	slots, err := provider.Schedule(context.Background(), window)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(slots) != sdk.MaxSlotsPerLiveSource {
-		t.Fatalf("got %d slots for one source, want %d", len(slots), sdk.MaxSlotsPerLiveSource)
-	}
-	for i, slot := range slots {
-		if want := window.From.Add(time.Duration(i) * time.Minute); !slot.Start.Equal(want) {
-			t.Fatalf("slot %d starts at %v, want %v", i, slot.Start, want)
-		}
 	}
 }
 
@@ -990,5 +951,52 @@ func BenchmarkScheduleJoinInFlight(b *testing.B) {
 		p.mu.Lock()
 		call.waiters--
 		p.mu.Unlock()
+	}
+}
+
+func TestScheduleBoundsExactChannelNameClaims(t *testing.T) {
+	// An exact channel's display names count against the association budget
+	// too; two names reaching the same source count once.
+	old := relevantGuideAssociationLimit
+	relevantGuideAssociationLimit = 1
+	t.Cleanup(func() { relevantGuideAssociationLimit = old })
+	playlist := `#EXTM3U
+#EXTINF:-1 tvg-id="exact",Exact
+https://stream.example.test/exact
+#EXTINF:-1 tvg-name="Alpha",Alpha Title
+https://stream.example.test/alpha
+#EXTINF:-1 tvg-name="Beta",Beta
+https://stream.example.test/beta
+`
+	guide := `<tv><channel id="exact"><display-name>Alpha</display-name><display-name>Alpha Title</display-name><display-name>Beta</display-name></channel></tv>`
+	f := &fakeFetcher{docs: map[string][]byte{testPlaylistURL: []byte(playlist), testGuideURL: []byte(guide)}}
+	p := newTestProvider(t, Config{PlaylistURL: testPlaylistURL, GuideURL: testGuideURL}, f)
+	slots, err := p.Schedule(context.Background(), testWindow)
+	if slots != nil || !errors.Is(err, errGuideResourceLimit) {
+		t.Fatalf("Schedule = %v, %v; want an association resource-limit error", slots, err)
+	}
+}
+
+func TestScheduleRepeatedExactChannelClaimsNamesOnce(t *testing.T) {
+	// The same exact channel declared twice is still one claim on "Solo":
+	// with Solo's own guide channel that makes two claims, not three.
+	playlist := `#EXTM3U
+#EXTINF:-1 tvg-id="exact",Exact
+https://stream.example.test/exact
+#EXTINF:-1 tvg-name="Solo",Solo
+https://stream.example.test/solo
+`
+	declare := `<channel id="exact"><display-name>Solo</display-name></channel>`
+	guide := `<tv>` + declare + declare + `<channel id="solo-guide"><display-name>Solo</display-name></channel>` +
+		`<programme channel="solo-guide" start="20261201090000" stop="20261201100000"><title>Show</title></programme></tv>`
+	f := &fakeFetcher{docs: map[string][]byte{testPlaylistURL: []byte(playlist), testGuideURL: []byte(guide)}}
+	p := newTestProvider(t, Config{PlaylistURL: testPlaylistURL, GuideURL: testGuideURL}, f)
+	if _, err := p.Schedule(context.Background(), testWindow); err != nil {
+		t.Fatal(err)
+	}
+	conflicts, _ := p.IdentityConflicts()
+	want := []IdentityConflict{{Kind: ConflictAmbiguousGuideName, Keys: []string{sourceKey("Solo")}, Count: 2}}
+	if fmt.Sprint(conflicts) != fmt.Sprint(want) {
+		t.Fatalf("conflicts = %+v, want one exact and one plain claim %+v", conflicts, want)
 	}
 }

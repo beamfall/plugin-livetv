@@ -156,6 +156,16 @@ type lineup struct {
 	guideHints    []string
 	nameIndexOnce sync.Once
 	byName        map[string][]string // folded name -> source keys for fallback
+	conflicts     identityConflicts   // fixed once built
+
+	guideMu        sync.Mutex
+	guideConflicts identityConflicts // from the last successful guide read
+}
+
+func (l *lineup) setGuideConflicts(c identityConflicts) {
+	l.guideMu.Lock()
+	l.guideConflicts = c
+	l.guideMu.Unlock()
 }
 
 func (l *lineup) keysForDisplayName(name string) []string {
@@ -211,60 +221,95 @@ func buildLineup(pl m3u.Playlist, cfg Config) *lineup {
 		byGuideID:  map[string][]string{},
 		guideHints: pl.GuideURLs,
 	}
-	type kept struct {
-		entry    m3u.Entry
-		identity string
-		url      *url.URL
-	}
-	var entries []kept
-	numbered := false
+	// Entries sharing an identity get keys from their guide id, title and
+	// name rather than their position, so reordering or regrouping a playlist
+	// never moves a key to another stream (CORE-4865). Shared identities are
+	// found across every valid entry, before the group filter, so moving a
+	// sibling to another group does not change a key either. An identity whose
+	// entries are all identical keeps its plain key.
+	//
+	// Two passes over the parsed playlist: the first counts variants, the
+	// second builds sources. The first pass retains one map entry per distinct
+	// variant and identity, including filtered entries and those past the cap.
+	seenVariant := map[string]bool{}
+	distinct := map[string]int{} // identity -> distinct variants
 	for _, e := range pl.Entries {
-		if len(entries) == sdk.MaxLineupSources {
+		identity, vk, origin := entryIdentity(e)
+		if origin == nil || seenVariant[vk] {
+			continue
+		}
+		seenVariant[vk] = true
+		distinct[identity]++
+	}
+	variants := map[string][]string{} // identity -> keys, when shared
+	collapsed := map[string]int{}     // key -> entries collapsed into it
+	for _, e := range pl.Entries {
+		identity, vk, origin := entryIdentity(e)
+		if origin == nil || len(cfg.Groups) > 0 && !slices.ContainsFunc(cfg.Groups, func(g string) bool { return strings.EqualFold(g, e.Group) }) {
+			continue
+		}
+		key := sourceKey(identity)
+		if distinct[identity] > 1 {
+			key = vk
+		}
+		if _, dup := l.streams[key]; dup {
+			// Identical guide id, title and name: the same channel listed
+			// twice. Keep the first in playlist order.
+			collapsed[key]++
+			continue
+		}
+		if len(l.sources) == sdk.MaxLineupSources {
 			break
 		}
-		if len(cfg.Groups) > 0 && !slices.ContainsFunc(cfg.Groups, func(g string) bool { return strings.EqualFold(g, e.Group) }) {
-			continue
-		}
-		origin := streamURL(e.URL)
-		if origin == nil {
-			continue
-		}
-		identity := cmp.Or(e.GuideID, e.GuideName, e.Title)
-		if identity == "" {
-			continue
-		}
-		entries = append(entries, kept{entry: e, identity: identity, url: origin})
-		numbered = numbered || e.Number != ""
-	}
-	seen := map[string]int{}
-	for i, k := range entries {
-		key := sourceKey(k.identity)
-		seen[key]++
-		if n := seen[key]; n > 1 {
-			key += "-" + strconv.Itoa(n)
-		}
-		number := k.entry.Number
-		if !numbered {
-			number = strconv.Itoa(i + 1)
+		if distinct[identity] > 1 {
+			variants[identity] = append(variants[identity], key)
 		}
 		src := sdk.LiveSource{
 			Key:        key,
-			Number:     number,
-			Title:      cmp.Or(k.entry.Title, k.entry.GuideName, k.entry.GuideID),
-			ArtworkRef: artworkRef(k.entry.Logo),
+			Number:     e.Number,
+			Title:      cmp.Or(e.Title, e.GuideName, e.GuideID),
+			ArtworkRef: artworkRef(e.Logo),
 			Locator:    key,
 			MaxTunes:   cfg.MaxTunes,
 		}
 		l.sources = append(l.sources, src)
 		l.streams[key] = stream{
-			url: k.url, guideID: k.entry.GuideID, displayNames: [2]string{k.entry.GuideName, k.entry.Title},
-			userAgent: k.entry.UserAgent, referrer: k.entry.Referrer,
+			url: origin, guideID: e.GuideID, displayNames: [2]string{e.GuideName, e.Title},
+			userAgent: e.UserAgent, referrer: e.Referrer,
 		}
-		if k.entry.GuideID != "" {
-			l.byGuideID[k.entry.GuideID] = append(l.byGuideID[k.entry.GuideID], key)
+		if e.GuideID != "" {
+			l.byGuideID[e.GuideID] = append(l.byGuideID[e.GuideID], key)
 		}
 	}
+	// Number positionally only when no emitted source carries a number, so an
+	// entry past the lineup cap or collapsed away cannot suppress numbering.
+	if !slices.ContainsFunc(l.sources, func(s sdk.LiveSource) bool { return s.Number != "" }) {
+		for i := range l.sources {
+			l.sources[i].Number = strconv.Itoa(i + 1)
+		}
+	}
+	for key, extra := range collapsed {
+		l.conflicts.add(ConflictDuplicateEntry, []string{key}, extra+1)
+	}
+	for _, keys := range variants {
+		l.conflicts.add(ConflictSharedIdentity, keys, len(keys))
+	}
+	l.conflicts.finish()
 	return l
+}
+
+// entryIdentity returns an entry's identity, variant key and stream origin,
+// or a nil origin when the entry has no usable stream address or nothing to
+// identify it by.
+func entryIdentity(e m3u.Entry) (identity, vk string, origin *url.URL) {
+	identity = cmp.Or(e.GuideID, e.GuideName, e.Title)
+	if identity == "" {
+		return "", "", nil
+	}
+	if origin = streamURL(e.URL); origin == nil {
+		return "", "", nil
+	}
+	return identity, variantKey(identity, e.GuideID, e.Title, e.GuideName), origin
 }
 
 // sourceKey derives a stable key from an entry's guide id, name or title. A
@@ -545,12 +590,7 @@ func (p *Provider) loadSchedule(ctx context.Context, l *lineup, window sdk.Sched
 	if err != nil {
 		return nil, err
 	}
-	g := guideCollector{
-		ctx: ctx, lineup: l, window: window,
-		nameKeys: map[string][]string{}, programmes: map[string][]xmltv.Programme{},
-		before: map[string]xmltv.Programme{}, after: map[string]time.Time{},
-		exactGuideIDs: map[string]bool{}, relevant: map[string]bool{},
-	}
+	g := newGuideCollector(ctx, l, window)
 	if err := xmltv.ParseContext(ctx, r, xmltv.Handler{Channel: g.channel, Programme: g.programme}); err != nil {
 		if errors.Is(err, errTooLarge) {
 			return nil, &fetchError{document: "guide", cause: err}
@@ -560,7 +600,11 @@ func (p *Provider) loadSchedule(ctx context.Context, l *lineup, window sdk.Sched
 		}
 		return nil, &guideReadError{cause: err}
 	}
-	return g.slots()
+	slots, err := g.slots()
+	if err == nil {
+		l.setGuideConflicts(g.conflicts)
+	}
+	return slots, err
 }
 
 func firstValid(urls []string) string {
@@ -626,11 +670,16 @@ func (c *cappedReader) Read(b []byte) (int, error) {
 // guideCollector gathers the programmes of guide channels that map to Live
 // Sources and might overlap the window.
 type guideCollector struct {
-	ctx        context.Context
-	lineup     *lineup
-	window     sdk.ScheduleWindow
-	nameKeys   map[string][]string // guide channel id -> keys matched by display name
-	programmes map[string][]xmltv.Programme
+	ctx      context.Context
+	lineup   *lineup
+	window   sdk.ScheduleWindow
+	nameKeys map[string][]string // guide channel id -> keys matched by display name
+	// exactNameClaims counts, per source key, the exact-id guide channels
+	// whose display names also match it. Those channels never feed the
+	// source by name, but they still make a name match ambiguous.
+	exactNameClaims  map[string]int
+	exactNameClaimed map[[2]string]bool // (guide channel id, source key) counted
+	programmes       map[string][]xmltv.Programme
 	// exactGuideIDs also records guide channels with no programmes in the window,
 	// so an exact ID is never replaced by an unrelated same-named channel.
 	exactGuideIDs map[string]bool
@@ -646,6 +695,10 @@ type guideCollector struct {
 	relevant             map[string]bool
 	retainedAssociations int
 	retainedProgrammes   int
+	// nameMatch is the one-to-one display-name match per guide channel,
+	// settled once the whole guide is read.
+	nameMatch map[string]string
+	conflicts identityConflicts
 }
 
 func (g *guideCollector) channel(c xmltv.Channel) error {
@@ -653,10 +706,13 @@ func (g *guideCollector) channel(c xmltv.Channel) error {
 		return err
 	}
 	if len(g.lineup.byGuideID[c.ID]) > 0 {
+		// A channel claimed by an exact guide id never also feeds another
+		// source by display name.
 		if err := g.markRelevant(c.ID); err != nil {
 			return err
 		}
 		g.exactGuideIDs[c.ID] = true
+		return g.countExactNameClaims(c.ID, c.DisplayNames)
 	}
 	for _, name := range uniqueFolded(c.DisplayNames...) {
 		keys := g.lineup.keysForDisplayName(name)
@@ -699,12 +755,74 @@ func (g *guideCollector) retainProgramme() error {
 
 func (g *guideCollector) keys(channelID string) []string {
 	keys := slices.Clone(g.lineup.byGuideID[channelID])
-	for _, key := range g.nameKeys[channelID] {
-		if !g.exactGuideIDs[g.lineup.streams[key].guideID] {
-			keys = append(keys, key)
-		}
+	if key, ok := g.nameMatch[channelID]; ok {
+		keys = append(keys, key)
 	}
 	return keys
+}
+
+// resolveNames settles display-name matches after the whole guide is read,
+// when every exact guide id is known. A guide channel feeds a source by name
+// only when the pair is one to one: the channel's names match exactly one
+// source, no other guide channel's names match that source, and the source's
+// own guide id is not in the guide. Anything else is left unmatched, and a
+// name shared by several sources or channels is recorded, so same-named
+// regional channels never show each other's programmes (CORE-4865).
+func newGuideCollector(ctx context.Context, l *lineup, window sdk.ScheduleWindow) guideCollector {
+	return guideCollector{
+		ctx: ctx, lineup: l, window: window,
+		nameKeys: map[string][]string{}, programmes: map[string][]xmltv.Programme{},
+		before: map[string]xmltv.Programme{}, after: map[string]time.Time{},
+		exactGuideIDs: map[string]bool{}, relevant: map[string]bool{},
+		exactNameClaims: map[string]int{}, exactNameClaimed: map[[2]string]bool{},
+	}
+}
+
+// countExactNameClaims records which sources an exact-id channel's display
+// names would match, within the same association budget as name matches.
+// A channel id declared more than once still claims each source once.
+func (g *guideCollector) countExactNameClaims(channelID string, names []string) error {
+	for _, name := range uniqueFolded(names...) {
+		for _, key := range g.lineup.keysForDisplayName(name) {
+			pair := [2]string{channelID, key}
+			if g.exactNameClaimed[pair] {
+				continue
+			}
+			if g.retainedAssociations >= relevantGuideAssociationLimit {
+				return errGuideResourceLimit
+			}
+			g.exactNameClaimed[pair] = true
+			g.exactNameClaims[key]++
+			g.retainedAssociations++
+		}
+	}
+	return nil
+}
+
+func (g *guideCollector) resolveNames() {
+	g.nameMatch = map[string]string{}
+	// claims counts, per source key, every guide channel naming it: exact-id
+	// channels (counted in channel()) and the rest (nameKeys).
+	claims := maps.Clone(g.exactNameClaims)
+	for _, keys := range g.nameKeys {
+		for _, key := range keys {
+			claims[key]++
+		}
+	}
+	for channelID, keys := range g.nameKeys {
+		switch {
+		case len(keys) > 1:
+			g.conflicts.add(ConflictAmbiguousGuideName, keys, 1)
+		case claims[keys[0]] == 1 && !g.exactGuideIDs[g.lineup.streams[keys[0]].guideID]:
+			g.nameMatch[channelID] = keys[0]
+		}
+	}
+	for key, n := range claims {
+		if n > 1 {
+			g.conflicts.add(ConflictAmbiguousGuideName, []string{key}, n)
+		}
+	}
+	g.conflicts.finish()
 }
 
 func (g *guideCollector) programme(p xmltv.Programme) error {
@@ -759,6 +877,7 @@ func (g *guideCollector) programme(p xmltv.Programme) error {
 }
 
 func (g *guideCollector) slots() ([]sdk.ScheduleSlot, error) {
+	g.resolveNames()
 	for channelID, programme := range g.before {
 		if programme.Stop.IsZero() {
 			g.programmes[channelID] = append(g.programmes[channelID], programme)
@@ -790,14 +909,14 @@ func (g *guideCollector) slots() ([]sdk.ScheduleSlot, error) {
 			continue
 		}
 		slices.SortStableFunc(kept, compareGuideProgrammes)
+		// Each source has at most one guide channel: its exact guide id, or
+		// else a one-to-one display-name match (resolveNames).
 		for _, key := range g.keys(channelID) {
-			current := bySource[key]
-			added := min(len(current)+len(kept), sdk.MaxSlotsPerLiveSource) - len(current)
-			if totalSourceProgrammes+added > scheduleSlotLimit {
+			if totalSourceProgrammes+len(kept) > scheduleSlotLimit {
 				return nil, errGuideResourceLimit
 			}
-			bySource[key] = mergeGuideProgrammes(current, kept)
-			totalSourceProgrammes += added
+			bySource[key] = kept
+			totalSourceProgrammes += len(kept)
 		}
 	}
 	var out []sdk.ScheduleSlot
@@ -821,25 +940,4 @@ func (g *guideCollector) slots() ([]sdk.ScheduleSlot, error) {
 
 func compareGuideProgrammes(a, b xmltv.Programme) int {
 	return cmp.Or(a.Start.Compare(b.Start), strings.Compare(a.Title, b.Title))
-}
-
-// Multiple XMLTV channel IDs can match one source by display name. Keep the
-// earliest programmes across all aliases, within a single per-source budget.
-func mergeGuideProgrammes(a, b []xmltv.Programme) []xmltv.Programme {
-	if len(a) == 0 {
-		return b
-	}
-	limit := min(len(a)+len(b), sdk.MaxSlotsPerLiveSource)
-	merged := make([]xmltv.Programme, 0, limit)
-	for len(merged) < limit && len(a) > 0 && len(b) > 0 {
-		if compareGuideProgrammes(a[0], b[0]) <= 0 {
-			merged = append(merged, a[0])
-			a = a[1:]
-		} else {
-			merged = append(merged, b[0])
-			b = b[1:]
-		}
-	}
-	merged = append(merged, a[:min(limit-len(merged), len(a))]...)
-	return append(merged, b[:min(limit-len(merged), len(b))]...)
 }

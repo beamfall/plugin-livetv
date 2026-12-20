@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # CORE-4887: script/gate-affected.sh against a stub corvint and a stub make — BASE resolution and
 # refusal, the fail-closed fallback to `make gate`, the dry-run/run manifest binding, exit-status
-# passthrough, the gate-affected-static dedupe and signal exit codes.
+# passthrough, the gate-affected-static dedupe and signal exit codes, including a signal between a
+# corvint fork and its pid capture (CORE-4889).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -35,10 +36,21 @@ git -C "$repo" commit -qm change
 
 # The stub corvint writes a manifest from STUB_SCOPE, STUB_UNITS, STUB_INCOMPLETE and STUB_NOSUITE
 # on the dry run (or garbage when STUB_GARBAGE is set) and exits STUB_PLAN_STATUS; on the bound run
-# it exits STUB_STATUS (or sleeps for the signal case). Every call is logged.
+# it exits STUB_STATUS (or sleeps for the signal case). STUB_SLEEP_PLAN sleeps in the dry run
+# first, for a signal during planning. Every call is logged.
 cat > "$TMP/bin/corvint" <<'STUB'
 #!/usr/bin/env bash
 echo "corvint $*" >> "$STUB_LOG"
+# Traps go in before the fork and kill $!, so a signal at any point after the fork still takes the
+# sleeper down; before the fork $! is empty and there is nothing to leave behind.
+nap() {
+  trap 'echo "corvint got TERM" >> "$STUB_LOG"; kill $! 2> /dev/null; exit 143' TERM
+  trap 'echo "corvint got HUP" >> "$STUB_LOG"; kill $! 2> /dev/null; exit 129' HUP
+  sleep "$1" &
+  echo $! > "$STUB_READY.sleeper"
+  echo ready > "$STUB_READY"
+  wait $!
+}
 manifest=""
 dry=0
 while [ $# -gt 0 ]; do
@@ -49,6 +61,7 @@ while [ $# -gt 0 ]; do
   shift
 done
 if [ "$dry" = 1 ]; then
+  [ -z "${STUB_SLEEP_PLAN:-}" ] || nap "$STUB_SLEEP_PLAN"
   if [ -n "${STUB_GARBAGE:-}" ]; then
     echo "not json" > "$manifest"
   else
@@ -61,15 +74,10 @@ json.dump({"scope": sys.argv[2], "reason": "stub reason", "units": [{"unit": u} 
   fi
   exit "${STUB_PLAN_STATUS:-0}"
 fi
-[ -f "$manifest" ] || { echo "stub: bound manifest missing" >&2; exit 9; }
-if [ -n "${STUB_SLEEP:-}" ]; then
-  child=""
-  trap 'echo "corvint got TERM" >> "$STUB_LOG"; [ -z "$child" ] || { kill "$child" 2>/dev/null; wait "$child"; }; exit 143' TERM
-  sleep "$STUB_SLEEP" &
-  child=$!
-  echo ready > "$STUB_READY"
-  wait "$child"
-fi
+# STUB_SKIP_MANIFEST: the fork-window case, where the script's cleanup can delete the manifest
+# before the stub reads it; the stub must not exit on its own there.
+[ -n "${STUB_SKIP_MANIFEST:-}" ] || [ -f "$manifest" ] || { echo "stub: bound manifest missing" >&2; exit 9; }
+[ -z "${STUB_SLEEP:-}" ] || nap "$STUB_SLEEP"
 exit "${STUB_STATUS:-0}"
 STUB
 cat > "$TMP/bin/make" <<'STUB'
@@ -161,5 +169,34 @@ status=0
 wait "$pid" || status=$?
 [ "$status" = 143 ] || fail "TERM must exit 143 (got $status)"
 grep -q 'corvint got TERM' "$STUB_LOG" || fail "TERM not forwarded to corvint"
+
+# CORE-4889: a signal between either corvint fork and its pid capture still reaches corvint. The
+# hook signals the script right after the fork, usually before the stub sets its traps, so the
+# forwarded signal kills it outright; a stub the script lost track of would instead sleep on past
+# the script's exit.
+for phase in plan run; do
+  for sig in TERM:143 HUP:129; do
+    name="${sig%%:*}"
+    : > "$STUB_LOG"
+    rm -f "$STUB_READY" "$STUB_READY.sleeper"
+    status=0
+    started=$SECONDS
+    if [ "$phase" = plan ]; then sleep_var=STUB_SLEEP_PLAN; else sleep_var=STUB_SLEEP; fi
+    (cd "$repo" && export "$sleep_var=30" && STUB_UNITS="go:example/pkg" STUB_SKIP_MANIFEST=1 \
+      GATE_AFFECTED_TEST_SIGNAL_AFTER_FORK="$phase:$name" exec script/gate-affected.sh) > "$TMP/out" 2>&1 || status=$?
+    [ "$status" = "${sig##*:}" ] || fail "$phase: $name after the fork must exit ${sig##*:} (got $status): $(cat "$TMP/out")"
+    # A signal lost before corvint's exec would leave the stub sleeping its 30s out, with the
+    # script waiting on it.
+    [ $((SECONDS - started)) -lt 10 ] || fail "$phase: $name after the fork waited out corvint ($((SECONDS - started))s)"
+    sleep 0.5
+    if pgrep -f "$TMP/bin/corvint" > /dev/null; then
+      [ ! -s "$STUB_READY.sleeper" ] || kill "$(cat "$STUB_READY.sleeper")" 2> /dev/null || true
+      pkill -f "$TMP/bin/corvint" || true
+      fail "$phase: $name after the fork did not reach corvint"
+    fi
+    ! grep -q '^make' "$STUB_LOG" || fail "make ran after $name during $phase"
+    [ "$(grep -c '^corvint test' "$STUB_LOG" || true)" -le "$([ "$phase" = plan ] && echo 1 || echo 2)" ] || fail "$phase: corvint ran again after $name"
+  done
+done
 
 echo "gate-affected_test: PASS"

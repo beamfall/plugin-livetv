@@ -42,6 +42,7 @@ echo "gate-affected: base $base ($base_request)"
 
 work=""
 child=""
+prior_job=""
 cleanup() {
   [ -z "$work" ] || rm -rf "$work"
   work=""
@@ -60,13 +61,42 @@ command -v "$corvint" > /dev/null || full_gate "$corvint not found on PATH (set 
 work="$(mktemp -d "${TMPDIR:-/tmp}/gate-affected.XXXXXX")"
 # A signal trap that returns lets the shell resume, so each signal exits with 128+N; EXIT cleans
 # up. corvint kills its own process groups on the signal.
+# CORE-4889: a signal can land after a corvint fork but before child=$! records it. There child is
+# "pending"; a $! that moved past the value before_fork recorded names the new corvint. If $! has
+# not moved, the fork has not happened and exiting here prevents it.
 interrupt() {
   trap - "$1"
+  if [ "$child" = pending ]; then
+    child=""
+    set +u # $! is unbound under set -u until the first job (and bash 3.2 rejects ${!:-})
+    [ "$!" = "$prior_job" ] || child="$!"
+    set -u
+  fi
   if [ -n "$child" ]; then
-    kill -s "$1" "$child" 2> /dev/null || true
+    # A signal that reaches the child before it has exec'd corvint is lost, so resend until it
+    # exits (a zombie, or gone). corvint's handler takes the first signal it sees and absorbs
+    # repeats until the run is torn down.
+    while kill -s "$1" "$child" 2> /dev/null; do
+      case "$(ps -o stat= -p "$child" 2> /dev/null)" in Z* | "") break ;; esac
+      sleep 0.2
+    done
     wait "$child" 2> /dev/null || true
   fi
   exit "$2"
+}
+# Call right before each corvint fork; see interrupt.
+before_fork() {
+  set +u
+  prior_job="$!"
+  set -u
+  child=pending
+}
+# Test-only: GATE_AFFECTED_TEST_SIGNAL_AFTER_FORK=<plan|run>:SIG signals this script between that
+# fork and its pid capture (CORE-4889).
+after_fork() {
+  case "${GATE_AFFECTED_TEST_SIGNAL_AFTER_FORK:-}" in
+    "$1":*) kill -s "${GATE_AFFECTED_TEST_SIGNAL_AFTER_FORK#*:}" "$$" || true ;;
+  esac
 }
 trap cleanup EXIT
 trap 'interrupt HUP 129' HUP
@@ -77,7 +107,9 @@ trap 'interrupt TERM 143' TERM
 # the trap at once. corvint exits non-zero for an incomplete plan, so the status is read after the
 # manifest has had its say.
 plan_status=0
+before_fork
 "$corvint" test --base "$base" --dry-run --summary --manifest "$work/manifest.json" &
+after_fork plan
 child=$!
 wait "$child" || plan_status=$?
 child=""
@@ -117,7 +149,9 @@ esac
 static_ran="${verdict#NARROWED }"
 
 status=0
+before_fork
 "$corvint" test --base "$base" --manifest "$work/manifest.json" &
+after_fork run
 child=$!
 wait "$child" || status=$?
 child=""

@@ -134,7 +134,7 @@ func VirtualSourceMode(mediaClasses, capabilities []string) string {
 		return ""
 	}
 	video := slices.Contains(mediaClasses, "video")
-	if video && len(mediaClasses) == 1 && !slices.Contains(capabilities, sdk.FeatureParty) {
+	if video && !slices.Contains(mediaClasses, "audio") && !slices.Contains(capabilities, sdk.FeatureParty) {
 		return "preset"
 	}
 	if video || slices.Contains(mediaClasses, "audio") {

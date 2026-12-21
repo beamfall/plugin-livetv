@@ -136,7 +136,7 @@ func TestVirtualSourceMode(t *testing.T) {
 		{[]string{"audio"}, nil, "manual"},
 		{[]string{"video", "audio"}, []string{"party"}, "manual"},
 		{[]string{"video"}, []string{"party"}, "manual"},
-		{[]string{"video", "image"}, nil, "manual"},
+		{[]string{"video", "image"}, nil, "preset"},
 	} {
 		if got := tv.VirtualSourceMode(tc.classes, tc.caps); got != tc.want {
 			t.Errorf("%+v: got %q", tc, got)

@@ -1,0 +1,3 @@
+- [ ] Declare a separate SDK bundle.
+- [ ] Compute guide and queue offsets from a fresh authorized window.
+- [ ] Verify boundaries, repeat, profile isolation and SDK conformance.

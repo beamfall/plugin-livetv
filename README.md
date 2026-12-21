@@ -216,3 +216,20 @@ Please report vulnerabilities privately. See [SECURITY.md](SECURITY.md).
 
 Beamfall Live TV is licensed under the GNU Affero General Public License,
 version 3 only (AGPL-3.0-only). See [LICENSE](LICENSE).
+
+## Virtual Channels (preview)
+
+`VirtualBundle()` declares a separate shelf for channels made from owned media.
+It is not registered by Core yet. It needs neither a tuner nor a stream URL.
+
+Wrap the host's authorized channel lookup in a `VirtualProvider`. For each
+request, return up to 200 playable items in channel order, with known durations,
+a stable start time and the repeat setting. Filter for the acting profile
+before returning any titles or durations. Equal windows and clocks give the
+same programme. Changes to the visible items can shift the schedule.
+
+Call `Tune(ctx, profileID, channelID, now)` for a read-only guide. Call it again
+when the viewer presses play. The host must confirm queue replacement, start
+the first media ID at the returned offset and mark playback with channel
+context. Pause or seek stays in ordinary queue playback until the next tune.
+Run `go test -run Virtual ./...` for conformance and scheduling examples.

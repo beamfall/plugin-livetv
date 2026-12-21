@@ -122,3 +122,24 @@ func TestVirtualInvalid(t *testing.T) {
 		t.Fatal("accepted nil provider")
 	}
 }
+
+func TestVirtualSourceMode(t *testing.T) {
+	for _, tc := range []struct {
+		classes, caps []string
+		want          string
+	}{
+		{nil, nil, ""},
+		{[]string{"image"}, nil, ""},
+		{[]string{"video"}, nil, "preset"},
+		{[]string{"video"}, []string{"live-source"}, ""},
+		{[]string{"audio"}, []string{"live-source"}, ""},
+		{[]string{"audio"}, nil, "manual"},
+		{[]string{"video", "audio"}, []string{"party"}, "manual"},
+		{[]string{"video"}, []string{"party"}, "manual"},
+		{[]string{"video", "image"}, nil, "manual"},
+	} {
+		if got := tv.VirtualSourceMode(tc.classes, tc.caps); got != tc.want {
+			t.Errorf("%+v: got %q", tc, got)
+		}
+	}
+}

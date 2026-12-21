@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"math"
+	"slices"
 	"strings"
 	"time"
 
@@ -124,4 +125,20 @@ func (p VirtualProvider) Tune(ctx context.Context, profileID, channelID string, 
 		result.Guide = append(result.Guide, next)
 	}
 	return result, nil
+}
+
+// VirtualSourceMode decides whether to offer a source in the editor or
+// also create a preset. Empty means the source cannot supply this provider.
+func VirtualSourceMode(mediaClasses, capabilities []string) string {
+	if slices.Contains(capabilities, sdk.FeatureLiveSource) {
+		return ""
+	}
+	video := slices.Contains(mediaClasses, "video")
+	if video && len(mediaClasses) == 1 && !slices.Contains(capabilities, sdk.FeatureParty) {
+		return "preset"
+	}
+	if video || slices.Contains(mediaClasses, "audio") {
+		return "manual"
+	}
+	return ""
 }

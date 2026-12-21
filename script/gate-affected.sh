@@ -73,8 +73,9 @@ interrupt() {
     set -u
   fi
   if [ -n "$child" ]; then
-    # A non-interactive shell starts background jobs with INT ignored, so corvint never sees a
-    # forwarded INT; Ctrl-C asks it to stop with TERM instead.
+    # A non-interactive shell starts background jobs with INT ignored, so a child that does not
+    # reset it (the test stub; corvint itself does) never sees a forwarded INT. Ctrl-C therefore
+    # forwards TERM, which corvint handles the same way.
     fwd="$1"
     [ "$fwd" != INT ] || fwd=TERM
     # A signal that reaches the child before it has exec'd corvint is lost, so resend until it

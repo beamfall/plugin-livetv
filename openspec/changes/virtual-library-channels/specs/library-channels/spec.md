@@ -24,4 +24,4 @@ Virtual Channels SHALL derive automatic and manual source eligibility from plugi
 
 #### Scenario: Default lineup
 - **WHEN** the host supplies declared media classes and capabilities
-- **THEN** only video-only non-party libraries are automatic and other timed libraries require explicit selection
+- **THEN** video libraries, including mixed video and image archives, are automatic unless they advertise audio or party playback. Other timed libraries require explicit selection

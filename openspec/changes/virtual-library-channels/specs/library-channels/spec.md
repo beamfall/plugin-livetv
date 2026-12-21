@@ -1,6 +1,6 @@
 ## ADDED Requirements
 
-### Library channel tuning
+### Requirement: Library channel tuning
 The plugin SHALL derive both guide and playback from the same profile-authorized, host-ordered window and explicit clock, without fetching streams or persisting schedules.
 
 #### Scenario: Tune during a repeating programme

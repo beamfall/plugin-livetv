@@ -170,12 +170,31 @@ wait "$pid" || status=$?
 [ "$status" = 143 ] || fail "TERM must exit 143 (got $status)"
 grep -q 'corvint got TERM' "$STUB_LOG" || fail "TERM not forwarded to corvint"
 
+# INT (Ctrl-C) during the run exits 130 and stops corvint with TERM: a non-interactive shell starts
+# background jobs with INT ignored, so a forwarded INT would never reach corvint. Job control keeps
+# INT live in the script under test, as in a terminal.
+: > "$STUB_LOG"
+rm -f "$STUB_READY"
+set -m
+(cd "$repo" && STUB_UNITS="go:example/pkg" STUB_SLEEP=30 exec script/gate-affected.sh) > "$TMP/out" 2>&1 &
+pid=$!
+set +m
+for _ in $(seq 100); do [ -f "$STUB_READY" ] && break; sleep 0.1; done
+[ -f "$STUB_READY" ] || fail "stub corvint never started"
+started=$SECONDS
+kill -INT "$pid"
+status=0
+wait "$pid" || status=$?
+[ "$status" = 130 ] || fail "INT must exit 130 (got $status)"
+[ $((SECONDS - started)) -lt 10 ] || fail "INT waited out corvint ($((SECONDS - started))s)"
+grep -q 'corvint got TERM' "$STUB_LOG" || fail "INT did not stop corvint with TERM"
+
 # CORE-4889: a signal between either corvint fork and its pid capture still reaches corvint. The
 # hook signals the script right after the fork, usually before the stub sets its traps, so the
 # forwarded signal kills it outright; a stub the script lost track of would instead sleep on past
 # the script's exit.
 for phase in plan run; do
-  for sig in TERM:143 HUP:129; do
+  for sig in TERM:143 HUP:129 INT:130; do
     name="${sig%%:*}"
     : > "$STUB_LOG"
     rm -f "$STUB_READY" "$STUB_READY.sleeper"

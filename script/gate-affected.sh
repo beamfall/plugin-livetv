@@ -73,10 +73,14 @@ interrupt() {
     set -u
   fi
   if [ -n "$child" ]; then
+    # A non-interactive shell starts background jobs with INT ignored, so corvint never sees a
+    # forwarded INT; Ctrl-C asks it to stop with TERM instead.
+    fwd="$1"
+    [ "$fwd" != INT ] || fwd=TERM
     # A signal that reaches the child before it has exec'd corvint is lost, so resend until it
     # exits (a zombie, or gone). corvint's handler takes the first signal it sees and absorbs
     # repeats until the run is torn down.
-    while kill -s "$1" "$child" 2> /dev/null; do
+    while kill -s "$fwd" "$child" 2> /dev/null; do
       case "$(ps -o stat= -p "$child" 2> /dev/null)" in Z* | "") break ;; esac
       sleep 0.2
     done

@@ -52,7 +52,7 @@ func TestVirtualTimeline(t *testing.T) {
 			}
 			continue
 		}
-		if err != nil || !slices.Equal(got.Queue, tc.ids) || got.Offset != time.Duration(tc.offset)*time.Minute || len(got.Guide) != len(tc.ids) {
+		if err != nil || !slices.Equal(got.Queue, tc.ids) || got.Repeat != tc.repeat || got.Offset != time.Duration(tc.offset)*time.Minute || len(got.Guide) != len(tc.ids) {
 			t.Fatalf("%+v: %+v %v", tc, got, err)
 		}
 		start := at.Add(-got.Offset)
@@ -88,7 +88,7 @@ func TestVirtualProfiles(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if profile == "adult" && got.Queue[0] != "private" || profile == "child" && (!slices.Equal(got.Queue, []string{"public"}) || len(got.Guide) != 1 || got.Guide[0].Title != "Public") {
+		if profile == "adult" && got.Queue[0] != "private" || profile == "child" && (!slices.Equal(got.Queue, []string{"public"}) || len(got.Guide) != 2 || got.Guide[0].Title != "Public" || got.Guide[1].Title != "Public" || !got.Guide[1].Start.Equal(base.Add(2*time.Minute)) || !got.Guide[1].End.Equal(base.Add(3*time.Minute))) {
 			t.Fatal(got)
 		}
 	}

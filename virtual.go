@@ -55,6 +55,7 @@ type VirtualProvider func(ctx context.Context, profileID, channelID string) (Vir
 // On exhaustion of a repeating queue, resolve again under current policy.
 type VirtualTune struct {
 	Queue  []string
+	Repeat bool
 	Offset time.Duration
 	Guide  []sdk.ScheduleSlot
 }
@@ -102,7 +103,7 @@ func (p VirtualProvider) Tune(ctx context.Context, profileID, channelID string, 
 		offset -= w.Items[first].Duration
 		first++
 	}
-	result := VirtualTune{Offset: offset}
+	result := VirtualTune{Offset: offset, Repeat: w.Repeat}
 	start := at.Add(-offset)
 	count := len(w.Items) - first
 	if w.Repeat {
@@ -114,6 +115,13 @@ func (p VirtualProvider) Tune(ctx context.Context, profileID, channelID string, 
 		result.Queue = append(result.Queue, item.MediaID)
 		result.Guide = append(result.Guide, sdk.ScheduleSlot{SourceKey: channelID, Title: item.Title, Start: start, End: end})
 		start = end
+	}
+	// Show the next airing even when there is only one playable item.
+	if w.Repeat && count == 1 {
+		next := result.Guide[0]
+		next.Start = start
+		next.End = start.Add(cycle)
+		result.Guide = append(result.Guide, next)
 	}
 	return result, nil
 }

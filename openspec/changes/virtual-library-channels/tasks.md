@@ -1,3 +1,4 @@
 - [x] Declare a separate SDK bundle.
 - [x] Compute guide and queue offsets from a fresh authorized window.
 - [x] Verify boundaries, repeat, profile isolation and SDK conformance.
+- [ ] Verify automatic, manual and excluded source declarations.

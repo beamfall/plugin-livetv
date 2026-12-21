@@ -14,3 +14,14 @@ The plugin SHALL derive both guide and playback from the same profile-authorized
 #### Scenario: Different profile
 - **WHEN** a viewer requests a guide or tune
 - **THEN** the provider resolves the window for that viewer before computing times and returns no metadata on failure
+
+### Requirement: Source eligibility
+Virtual Channels SHALL derive automatic and manual source eligibility from plugin declarations without relying on library titles.
+
+#### Scenario: A declared live source
+- **WHEN** the library plugin advertises live-source
+- **THEN** it is excluded from both presets and the custom editor
+
+#### Scenario: Default lineup
+- **WHEN** the host supplies declared media classes and capabilities
+- **THEN** only video-only non-party libraries are automatic and other timed libraries require explicit selection

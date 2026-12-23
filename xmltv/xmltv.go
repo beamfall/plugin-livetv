@@ -385,43 +385,71 @@ func skip(d *xml.Decoder) error {
 }
 
 const (
-	secondsWithZone = "20060102150405-0700"
-	secondsInUTC    = "20060102150405"
-	minutesWithZone = "200601021504-0700"
-	minutesInUTC    = "200601021504"
+	secondsWithFracZone = "20060102150405.999999999-0700"
+	secondsWithFracUTC  = "20060102150405.999999999"
+	secondsWithZone     = "20060102150405-0700"
+	secondsInUTC        = "20060102150405"
+	minutesWithZone     = "200601021504-0700"
+	minutesInUTC        = "200601021504"
 )
 
-var timeLayouts = []string{secondsWithZone, secondsInUTC, minutesWithZone, minutesInUTC}
+var timeLayouts = []string{
+	secondsWithFracZone,
+	secondsWithFracUTC,
+	secondsWithZone,
+	secondsInUTC,
+	minutesWithZone,
+	minutesInUTC,
+}
+
+var namedTimezones = map[string]string{
+	"UTC":  "+0000",
+	"GMT":  "+0000",
+	"Z":    "+0000",
+	"BST":  "+0100",
+	"CET":  "+0100",
+	"CEST": "+0200",
+	"EST":  "-0500",
+	"EDT":  "-0400",
+	"CST":  "-0600",
+	"CDT":  "-0500",
+	"MST":  "-0700",
+	"MDT":  "-0600",
+	"PST":  "-0800",
+	"PDT":  "-0700",
+}
 
 // ParseTime parses an XMLTV timestamp such as "20261130180000 +0100".
 func ParseTime(s string) (time.Time, bool) {
 	s = strings.TrimSpace(s)
 	if zoneStart := strings.LastIndexAny(s, " \t\r\n"); zoneStart >= 0 {
-		// The XMLTV DTD explicitly defines BST as +0100. UTC has zero offset.
-		switch s[zoneStart+1:] {
-		case "BST":
-			s = strings.TrimSpace(s[:zoneStart]) + "+0100"
-		case "UTC":
-			s = strings.TrimSpace(s[:zoneStart]) + "+0000"
+		if offset, ok := namedTimezones[s[zoneStart+1:]]; ok {
+			s = strings.TrimSpace(s[:zoneStart]) + offset
 		}
+	} else if strings.HasSuffix(s, "Z") {
+		s = s[:len(s)-1] + "+0000"
 	}
 	s = strings.ReplaceAll(s, " ", "")
 	// Choose the expected layout for ordinary guide times so valid timestamps
 	// do not allocate parse errors for the other layouts.
 	preferred := secondsWithZone
-	switch len(s) {
-	case len(secondsInUTC):
+	switch {
+	case strings.ContainsRune(s, '.'):
+		if strings.ContainsAny(s, "+-") {
+			preferred = secondsWithFracZone
+		} else {
+			preferred = secondsWithFracUTC
+		}
+	case len(s) == len(secondsInUTC):
 		preferred = secondsInUTC
-	case len(minutesWithZone):
+	case len(s) == len(minutesWithZone):
 		preferred = minutesWithZone
-	case len(minutesInUTC):
+	case len(s) == len(minutesInUTC):
 		preferred = minutesInUTC
 	}
 	if t, err := time.Parse(preferred, s); err == nil {
 		return t.UTC(), true
 	}
-	// The parser also accepts timestamps with fractions of a second, whose
-	// length need not match a layout.
 	for _, layout := range timeLayouts {
 		if layout == preferred {
 			continue

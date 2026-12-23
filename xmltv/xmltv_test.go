@@ -162,7 +162,7 @@ func TestParseTime(t *testing.T) {
 		}
 	}
 	for _, s := range []string{
-		"2026-11-30", "202611301730 CST", "202611301730 XYZ", "202611301730 +0100 UTC",
+		"2026-11-30", "202611301730 XYZ", "202611301730 +0100 UTC",
 	} {
 		if _, ok := ParseTime(s); ok {
 			t.Errorf("ParseTime accepted %q", s)
@@ -476,5 +476,39 @@ func TestParseProgrammeMetadata(t *testing.T) {
 	malformed := `<tv><programme channel="ch1" start="20261130180000 +0000"><episode-num>unclosed</programme></tv>`
 	if err := Parse(strings.NewReader(malformed), Handler{Programme: func(Programme) error { return nil }}); err == nil {
 		t.Fatal("expected error for malformed episode-num")
+	}
+}
+
+func TestParseTimeFractionalSecondsAndNamedZones(t *testing.T) {
+	cases := []struct {
+		in   string
+		want time.Time
+	}{
+		{"20261130180000.5 +0000", time.Date(2026, 11, 30, 18, 0, 0, 500_000_000, time.UTC)},
+		{"20261130180000.123456 -0500", time.Date(2026, 11, 30, 23, 0, 0, 123_456_000, time.UTC)},
+		{"20261130180000.250", time.Date(2026, 11, 30, 18, 0, 0, 250_000_000, time.UTC)},
+		{"20261130180000,25", time.Date(2026, 11, 30, 18, 0, 0, 250_000_000, time.UTC)},
+		{"20261130180000Z", time.Date(2026, 11, 30, 18, 0, 0, 0, time.UTC)},
+		{"20261130180000 Z", time.Date(2026, 11, 30, 18, 0, 0, 0, time.UTC)},
+		{"20261130180000 GMT", time.Date(2026, 11, 30, 18, 0, 0, 0, time.UTC)},
+		{"20261130180000.125 UTC", time.Date(2026, 11, 30, 18, 0, 0, 125_000_000, time.UTC)},
+		{"20261130180000 EST", time.Date(2026, 11, 30, 23, 0, 0, 0, time.UTC)},
+		{"20261130180000 EDT", time.Date(2026, 11, 30, 22, 0, 0, 0, time.UTC)},
+		{"20261130180000 CST", time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)},
+		{"20261130180000 CDT", time.Date(2026, 11, 30, 23, 0, 0, 0, time.UTC)},
+		{"20261130180000 MST", time.Date(2026, 12, 1, 1, 0, 0, 0, time.UTC)},
+		{"20261130180000 MDT", time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)},
+		{"202612312330\tMST", time.Date(2027, 1, 1, 6, 30, 0, 0, time.UTC)},
+		{"20261130180000.25 MDT", time.Date(2026, 12, 1, 0, 0, 0, 250_000_000, time.UTC)},
+		{"20261130180000 PST", time.Date(2026, 12, 1, 2, 0, 0, 0, time.UTC)},
+		{"20261130180000 PDT", time.Date(2026, 12, 1, 1, 0, 0, 0, time.UTC)},
+		{"20261130180000 CET", time.Date(2026, 11, 30, 17, 0, 0, 0, time.UTC)},
+		{"20261130180000 CEST", time.Date(2026, 11, 30, 16, 0, 0, 0, time.UTC)},
+	}
+	for _, tc := range cases {
+		got, ok := ParseTime(tc.in)
+		if !ok || !got.Equal(tc.want) || got.Location() != time.UTC {
+			t.Errorf("ParseTime(%q) = (%v, %v), want (%v, true)", tc.in, got, ok, tc.want)
+		}
 	}
 }

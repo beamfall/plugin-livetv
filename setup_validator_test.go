@@ -30,11 +30,11 @@ func TestSetupValidator(t *testing.T) {
 			want:   nil,
 		},
 		{
-			name:   "valid full setup with userinfo URLs, headers and groups",
+			name:   "valid full setup with headers and groups",
 			typeID: "live",
 			input: sdk.LibrarySetupInput{Values: []sdk.LibrarySetupValue{
-				{Name: "playlist", Value: "http://user:pass@lists.example.test:8080/live.m3u?k=v"},
-				{Name: "guide", Value: "https://user:pass@guide.example.test/epg.xml.gz"},
+				{Name: "playlist", Value: "http://lists.example.test:8080/live.m3u?k=v"},
+				{Name: "guide", Value: "https://guide.example.test/epg.xml.gz"},
 				{Name: "headers", Headers: []sdk.LibrarySetupHeader{
 					{Name: "Authorization", Value: "Bearer tok-123"},
 					{Name: "X-Custom_Token!#$%&'*+-.^`|~09", Value: "v=1; a=2"},
@@ -42,6 +42,27 @@ func TestSetupValidator(t *testing.T) {
 				{Name: "groups", Values: []string{"News", " Sports ", "Kids"}},
 			}},
 			want: nil,
+		},
+		{
+			name:   "playlist rejects userinfo",
+			typeID: "live",
+			input: sdk.LibrarySetupInput{Values: []sdk.LibrarySetupValue{
+				{Name: "playlist", Value: "http://user:pass@lists.example.test:8080/live.m3u"},
+			}},
+			want: []sdk.LibrarySetupRefusal{
+				{Field: "playlist", Index: -1, Code: sdk.SetupRefusalInvalidURL},
+			},
+		},
+		{
+			name:   "guide rejects userinfo",
+			typeID: "live",
+			input: sdk.LibrarySetupInput{Values: []sdk.LibrarySetupValue{
+				validPlaylist,
+				{Name: "guide", Value: "https://user:pass@guide.example.test/epg.xml.gz"},
+			}},
+			want: []sdk.LibrarySetupRefusal{
+				{Field: "guide", Index: -1, Code: sdk.SetupRefusalInvalidURL},
+			},
 		},
 		{
 			name:   "valid blank optional guide",

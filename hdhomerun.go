@@ -36,10 +36,10 @@ var (
 	ErrInvalidHDHomeRunConfig = errors.New("livetv: invalid HDHomeRun configuration")
 	ErrHDHomeRunIdentity      = errors.New("livetv: HDHomeRun device identity changed")
 	ErrHDHomeRunResourceLimit = errors.New("livetv: HDHomeRun resource limit exceeded")
-	// ErrLANDeviceStreamUnsupported keeps the connector fail-closed until
-	// Core #239 adds a tune contract that carries the same device-bound
-	// capability through the actual stream open. sdk.LiveOrigin carries only a
-	// URL and cannot prevent a second DNS resolution or public-gate bypass.
+	// ErrLANDeviceStreamUnsupported keeps the connector fail-closed until Core
+	// enrolls a PeerBindingID into the host-bound LANDeviceTransport and opens
+	// bound sdk.LiveOrigin values (PeerBindingID + RequestTarget) through that
+	// same binding rather than re-resolving a URL.
 	ErrLANDeviceStreamUnsupported = errors.New("livetv: device-bound stream transport is not available")
 )
 
@@ -245,6 +245,9 @@ func (p *HDHomeRunProvider) Resolve(ctx context.Context, locator string) (sdk.Li
 	if !p.binding.allowsStream(raw) {
 		return sdk.LiveOrigin{}, ErrInvalidLANDeviceBinding
 	}
+	// Core coordination dependency: sdk.LiveOrigin supports PeerBindingID +
+	// RequestTarget, but LANDeviceTransport does not yet carry a Core-issued
+	// PeerBindingID for this binding; remain fail-closed until Core enrolls it.
 	return sdk.LiveOrigin{}, ErrLANDeviceStreamUnsupported
 }
 

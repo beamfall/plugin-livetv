@@ -267,6 +267,9 @@ func (p *TVHeadendProvider) Resolve(ctx context.Context, locator string) (sdk.Li
 	if _, err := p.serverInfo(ctx); err != nil {
 		return sdk.LiveOrigin{}, err
 	}
+	// Core coordination dependency: sdk.LiveOrigin supports PeerBindingID +
+	// RequestTarget, but LANDeviceTransport does not yet carry a Core-issued
+	// PeerBindingID for this binding; remain fail-closed until Core enrolls it.
 	return sdk.LiveOrigin{}, ErrLANDeviceStreamUnsupported
 }
 

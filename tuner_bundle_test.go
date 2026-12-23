@@ -3,6 +3,7 @@ package livetv_test
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -154,5 +155,46 @@ func TestPlaylistSetupValidatorRefusesTunerType(t *testing.T) {
 	want := []sdk.LibrarySetupRefusal{{Field: sdk.SetupFieldUnknown, Index: -1, Code: sdk.SetupRefusalOption}}
 	if !slices.Equal(got, want) {
 		t.Fatalf("refusals = %+v, want %+v", got, want)
+	}
+}
+
+func TestTunerBundleCertificationScale(t *testing.T) {
+	tuner := livetv.TunerBundle()
+	main := livetv.Bundle()
+	if !slices.Equal(tuner.CertificationScale, main.CertificationScale) || len(tuner.CertificationScale) == 0 {
+		t.Fatalf("TunerBundle().CertificationScale = %v, want non-empty %v", tuner.CertificationScale, main.CertificationScale)
+	}
+	if len(tuner.MediaFields) != 1 || tuner.MediaFields[0].Name != "certification" || tuner.MediaFields[0].Type != "text" {
+		t.Fatalf("TunerBundle().MediaFields = %+v, want certification text field", tuner.MediaFields)
+	}
+	if !maps.Equal(tuner.MediaFields[0].Label, main.MediaFields[0].Label) {
+		t.Fatalf("MediaFields[0].Label = %+v, want %+v", tuner.MediaFields[0].Label, main.MediaFields[0].Label)
+	}
+}
+
+func TestTunerBundleHomeRowsAndMediaSubtitle(t *testing.T) {
+	tuner := livetv.TunerBundle()
+	if len(tuner.HomeRows) != 2 {
+		t.Fatalf("len(TunerBundle().HomeRows) = %d, want 2", len(tuner.HomeRows))
+	}
+	suggested := 0
+	for i, row := range tuner.HomeRows {
+		if row.Kind != "shelf" || !row.Suggested {
+			t.Errorf("TunerBundle().HomeRows[%d] = %+v, want kind=shelf suggested=true", i, row)
+		}
+		if row.Suggested {
+			suggested++
+		}
+	}
+	if suggested > sdk.MaxSuggestedHomeRows {
+		t.Fatalf("suggested home rows = %d, want <= %d", suggested, sdk.MaxSuggestedHomeRows)
+	}
+	if got := sdk.RenderMediaSubtitle(tuner.MediaSubtitle, "en", func(name string) (string, bool) {
+		if name == "certification" {
+			return "TV-PG", true
+		}
+		return "", false
+	}); got != "TV-PG" {
+		t.Fatalf("RenderMediaSubtitle(present) = %q, want %q", got, "TV-PG")
 	}
 }

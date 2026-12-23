@@ -3,6 +3,7 @@ package livetv
 import (
 	"context"
 	"net/netip"
+	"slices"
 	"strings"
 
 	sdk "github.com/beamfall/plugin-sdk"
@@ -35,6 +36,14 @@ func TunerBundle() sdk.Bundle {
 		MediaClasses:       []string{"video"},
 		FileManagement:     &sdk.FileManagementSpec{StorageBacked: false},
 		FeatureEligibility: []string{sdk.FeatureLiveSource},
+		// Guide entries carry a certification on the scale below, so a
+		// managed Profile's ceiling withholds entries above it.
+		MediaFields: []sdk.FieldSpec{
+			{Name: "certification", Type: "text",
+				Label: sdk.LocaleString{"en": "Certification", "fr": "Classification"}},
+		},
+		MediaSubtitle:      []sdk.LocaleString{{"en": "{certification}"}},
+		CertificationScale: slices.Clone(certificationScale),
 		LibraryTypes: []sdk.LibraryTypeSpec{{
 			ID:          tunerLibraryTypeID,
 			DisplayName: sdk.LocaleString{"en": "Network tuner", "fr": "Tuner réseau"},
@@ -80,6 +89,30 @@ func TunerBundle() sdk.Bundle {
 			ArtworkSlot: "poster",
 			Source:      sdk.SourceSpec{Kind: "all-items"},
 		}}}},
+		HomeRows: []sdk.HomeRowSpec{
+			{
+				SectionSpec: sdk.SectionSpec{
+					ID:            "recent-channels",
+					Kind:          "shelf",
+					Title:         sdk.LocaleString{"en": "Recent Channels", "fr": "Chaînes récentes"},
+					ArtworkSlot:   "poster",
+					HideWhenEmpty: true,
+					Source:        sdk.SourceSpec{Kind: "recently-played"},
+				},
+				Suggested: true,
+			},
+			{
+				SectionSpec: sdk.SectionSpec{
+					ID:            "all-channels",
+					Kind:          "shelf",
+					Title:         sdk.LocaleString{"en": "All Channels", "fr": "Toutes les chaînes"},
+					ArtworkSlot:   "poster",
+					HideWhenEmpty: true,
+					Source:        sdk.SourceSpec{Kind: "all-items"},
+				},
+				Suggested: true,
+			},
+		},
 	}
 }
 

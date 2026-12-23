@@ -146,7 +146,17 @@ func TestParseCatchupAndShiftAttributes(t *testing.T) {
 		`#EXTINF:-1 tvg-id="c5" catchup="default" catchup-source="http:opaque-target",Opaque Catchup` + "\n" +
 		"https://h.example.test/c5\n" +
 		`#EXTINF:-1 tvg-id="c6" catchup="default" catchup-source="",Empty Catchup` + "\n" +
-		"https://h.example.test/c6\n"
+		"https://h.example.test/c6\n" +
+		`#EXTINF:-1 tvg-id="c7" catchup="append" catchup-source="?token=secret&utc={utc}",Query Token Catchup` + "\n" +
+		"https://h.example.test/c7\n" +
+		`#EXTINF:-1 tvg-id="c8" catchup="append" catchup-source="/archive/{utc}.ts?flag&x-api-key=secret;utc={utc}",Path Query API Key Catchup` + "\n" +
+		"https://h.example.test/c8\n" +
+		`#EXTINF:-1 tvg-id="c9" catchup="append" catchup-source="token=secret&utc={utc}",Bare Query Token Catchup` + "\n" +
+		"https://h.example.test/c9\n" +
+		`#EXTINF:-1 tvg-id="c10" catchup="append" catchup-source="?utc={utc}#password=secret",Fragment Password Catchup` + "\n" +
+		"https://h.example.test/c10\n" +
+		`#EXTINF:-1 tvg-id="c11" catchup="append" catchup-source=":bad",Malformed Catchup` + "\n" +
+		"https://h.example.test/c11\n"
 
 	p := Parse([]byte(data))
 	want := []Entry{
@@ -173,6 +183,26 @@ func TestParseCatchupAndShiftAttributes(t *testing.T) {
 		{
 			Title: "Empty Catchup", GuideID: "c6", URL: "https://h.example.test/c6",
 			Catchup: "default", CatchupSource: "",
+		},
+		{
+			Title: "Query Token Catchup", GuideID: "c7", URL: "https://h.example.test/c7",
+			Catchup: "append", CatchupSource: "[redacted]",
+		},
+		{
+			Title: "Path Query API Key Catchup", GuideID: "c8", URL: "https://h.example.test/c8",
+			Catchup: "append", CatchupSource: "[redacted]",
+		},
+		{
+			Title: "Bare Query Token Catchup", GuideID: "c9", URL: "https://h.example.test/c9",
+			Catchup: "append", CatchupSource: "[redacted]",
+		},
+		{
+			Title: "Fragment Password Catchup", GuideID: "c10", URL: "https://h.example.test/c10",
+			Catchup: "append", CatchupSource: "[redacted]",
+		},
+		{
+			Title: "Malformed Catchup", GuideID: "c11", URL: "https://h.example.test/c11",
+			Catchup: "append", CatchupSource: "[redacted]",
 		},
 	}
 	if !reflect.DeepEqual(p.Entries, want) {

@@ -272,7 +272,8 @@ func clip(s string) string {
 const redacted = "[redacted]"
 
 // redactCatchupSource returns raw bounded by clip, or "[redacted]" when raw
-// contains a URL (scheme, host, or protocol-relative prefix) or credentials.
+// contains a URL (scheme, host, or protocol-relative prefix), credentials, or
+// sensitive query parameters.
 func redactCatchupSource(raw string) string {
 	s := clip(raw)
 	if s == "" {
@@ -281,8 +282,57 @@ func redactCatchupSource(raw string) string {
 	if strings.Contains(s, "://") || strings.HasPrefix(s, "//") || strings.Contains(s, "@") {
 		return redacted
 	}
-	if u, err := url.Parse(s); err == nil && (u.Scheme != "" || u.Host != "" || u.User != nil) {
+	u, err := url.Parse(s)
+	if err != nil || u.Scheme != "" || u.Host != "" || u.User != nil {
+		return redacted
+	}
+	if hasSensitiveQuery(u.RawQuery) || hasSensitiveQuery(u.Fragment) {
+		return redacted
+	}
+	if u.RawQuery == "" && strings.Contains(u.Path, "=") && hasSensitiveQuery(u.Path) {
 		return redacted
 	}
 	return s
+}
+
+func hasSensitiveQuery(q string) bool {
+	if q == "" {
+		return false
+	}
+	for _, part := range strings.FieldsFunc(q, func(r rune) bool { return r == '&' || r == ';' }) {
+		key, _, ok := strings.Cut(part, "=")
+		if !ok {
+			continue
+		}
+		if unescaped, err := url.QueryUnescape(key); err == nil {
+			key = unescaped
+		}
+		if isSensitiveQueryKey(key) {
+			return true
+		}
+	}
+	return false
+}
+
+func isSensitiveQueryKey(key string) bool {
+	norm := strings.NewReplacer("-", "", "_", "").Replace(strings.ToLower(strings.TrimSpace(key)))
+	switch norm {
+	case "token", "accesstoken", "refreshtoken", "idtoken", "authtoken", "sessiontoken",
+		"password", "pass", "passwd", "pwd",
+		"secret", "clientsecret", "apisecret",
+		"key", "apikey", "accesskey", "secretkey", "privatekey", "authkey",
+		"auth", "authorization", "bearer",
+		"credential", "credentials",
+		"session", "sessionid", "sid",
+		"sig", "signature",
+		"username", "user", "login",
+		"jwt":
+		return true
+	}
+	return strings.HasSuffix(norm, "token") ||
+		strings.HasSuffix(norm, "secret") ||
+		strings.HasSuffix(norm, "password") ||
+		strings.HasSuffix(norm, "passwd") ||
+		strings.HasSuffix(norm, "apikey") ||
+		strings.HasSuffix(norm, "auth")
 }

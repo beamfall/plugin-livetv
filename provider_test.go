@@ -220,6 +220,29 @@ func TestLineupPreservesLastGoodOnEmptyResponse(t *testing.T) {
 	}
 }
 
+func TestLineupNonemptyResponseClearsRemovedGroups(t *testing.T) {
+	for name, playlist := range map[string]string{
+		"other group": "#EXTM3U\n#EXTINF:-1 group-title=\"Sports\",Sport\nhttps://s.example.test/sport\n",
+		"header only": "#EXTM3U\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := fixtureFetcher(t)
+			p := newTestProvider(t, Config{PlaylistURL: testPlaylistURL, Groups: []string{"news"}}, f)
+			first, err := p.Lineup(t.Context())
+			if err != nil || len(first) == 0 {
+				t.Fatalf("initial Lineup() = (%d, %v)", len(first), err)
+			}
+			f.docs[testPlaylistURL] = []byte(playlist)
+			if got, err := p.Lineup(t.Context()); err != nil || len(got) != 0 {
+				t.Fatalf("refreshed Lineup() = (%d, %v), want no channels", len(got), err)
+			}
+			if _, err := p.Resolve(t.Context(), first[0].Key); !errors.Is(err, sdk.ErrUnknownLocator) {
+				t.Fatalf("Resolve removed channel: %v, want ErrUnknownLocator", err)
+			}
+		})
+	}
+}
+
 func TestGuideReaderEnforcesGzipExpansionRatio(t *testing.T) {
 	var buf strings.Builder
 	buf.WriteString("<tv>")

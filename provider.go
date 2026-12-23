@@ -199,7 +199,8 @@ func (p *Provider) refresh(ctx context.Context) (*lineup, error) {
 	l := buildLineup(m3u.Parse(data), p.cfg)
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if len(l.sources) == 0 && p.current != nil && len(p.current.sources) > 0 {
+	// A nonempty playlist can legitimately remove every selected group.
+	if len(data) == 0 && p.current != nil && len(p.current.sources) > 0 {
 		slog.WarnContext(ctx, "livetv: empty playlist response; preserving last-good lineup", "config", p.cfg)
 		return p.current, nil
 	}

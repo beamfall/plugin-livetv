@@ -413,6 +413,8 @@ var namedTimezones = map[string]string{
 	"EDT":  "-0400",
 	"CST":  "-0600",
 	"CDT":  "-0500",
+	"MST":  "-0700",
+	"MDT":  "-0600",
 	"PST":  "-0800",
 	"PDT":  "-0700",
 }

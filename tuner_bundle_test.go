@@ -22,6 +22,19 @@ func TestTunerBundleValidates(t *testing.T) {
 	}
 }
 
+func TestTunerBundleFileManagementNonStorageBacked(t *testing.T) {
+	b := livetv.TunerBundle()
+	if err := sdk.ValidateBundle(b); err != nil {
+		t.Fatalf("ValidateBundle: %v", err)
+	}
+	if b.FileManagement == nil {
+		t.Fatal("TunerBundle().FileManagement is nil, want non-nil FileManagementSpec")
+	}
+	if b.FileManagement.StorageBacked {
+		t.Fatal("TunerBundle().FileManagement.StorageBacked = true, want false")
+	}
+}
+
 // TestTunerBundleIsStoreSafe is the ADR-0244 D6 store path: the tuner bundle
 // is a separate plugin ID that declares no store sensitivity, so store
 // builds can show its Libraries while the playlist bundle stays suppressed.

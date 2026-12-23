@@ -20,6 +20,19 @@ func TestBundleValidates(t *testing.T) {
 	}
 }
 
+func TestBundleFileManagementNonStorageBacked(t *testing.T) {
+	b := livetv.Bundle()
+	if err := sdk.ValidateBundle(b); err != nil {
+		t.Fatalf("ValidateBundle: %v", err)
+	}
+	if b.FileManagement == nil {
+		t.Fatal("Bundle().FileManagement is nil, want non-nil FileManagementSpec")
+	}
+	if b.FileManagement.StorageBacked {
+		t.Fatal("Bundle().FileManagement.StorageBacked = true, want false")
+	}
+}
+
 // TestBundleIsStoreSuppressed is the App Store floor: removing or changing
 // the declared sensitivity would let store-distributed clients render this
 // plugin's Libraries.

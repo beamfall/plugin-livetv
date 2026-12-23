@@ -33,6 +33,7 @@ func TunerBundle() sdk.Bundle {
 		DisplayName:        sdk.LocaleString{"en": "Broadcast TV", "fr": "Télévision hertzienne"},
 		MediaLabel:         sdk.LocaleString{"en": "Channel", "fr": "Chaîne"},
 		MediaClasses:       []string{"video"},
+		FileManagement:     &sdk.FileManagementSpec{StorageBacked: false},
 		FeatureEligibility: []string{sdk.FeatureLiveSource},
 		LibraryTypes: []sdk.LibraryTypeSpec{{
 			ID:          tunerLibraryTypeID,

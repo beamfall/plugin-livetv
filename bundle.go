@@ -39,6 +39,7 @@ func Bundle() sdk.Bundle {
 		MediaLabel:       sdk.LocaleString{"en": "Channel", "fr": "Chaîne"},
 		MediaClasses:     []string{"video"},
 		StoreSensitivity: "acquisition-adjacent",
+		FileManagement:   &sdk.FileManagementSpec{StorageBacked: false},
 		// Core keeps a lineup and guide for this plugin's Libraries and
 		// asks NewProvider's provider for them.
 		FeatureEligibility: []string{sdk.FeatureLiveSource},

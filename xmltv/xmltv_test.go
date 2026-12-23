@@ -430,3 +430,51 @@ func BenchmarkLatin1Reader(b *testing.B) {
 		}
 	}
 }
+
+func TestParseProgrammeMetadata(t *testing.T) {
+	doc := `<tv>
+  <programme channel="ch1" start="20261130180000 +0000" stop="20261130190000 +0000">
+    <title>Drama</title>
+    <sub-title>Pilot</sub-title>
+    <date>2026</date>
+    <episode-num system="xmltv_ns">0.0.0/1</episode-num>
+    <episode-num system="onscreen">S01E01</episode-num>
+    <episode-num system="empty"></episode-num>
+    <previously-shown start="20261129180000 +0000"/>
+    <premiere>Series premiere</premiere>
+    <live/>
+  </programme>
+  <programme channel="ch1" start="20261130190000 +0000">
+    <title>Many Episodes</title>` +
+		strings.Repeat(`<episode-num system="onscreen">E</episode-num>`, maxListItems+3) + `
+  </programme>
+</tv>`
+	var got []Programme
+	if err := Parse(strings.NewReader(doc), Handler{
+		Programme: func(p Programme) error { got = append(got, p); return nil },
+	}); err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("len(programmes) = %d, want 2", len(got))
+	}
+	first := got[0]
+	wantEp := []EpisodeNum{
+		{System: "xmltv_ns", Value: "0.0.0/1"},
+		{System: "onscreen", Value: "S01E01"},
+	}
+	if !reflect.DeepEqual(first.EpisodeNums, wantEp) {
+		t.Errorf("EpisodeNums = %+v, want %+v", first.EpisodeNums, wantEp)
+	}
+	if first.Date != "2026" || !first.PreviouslyShown || !first.Premiere || !first.Live {
+		t.Errorf("metadata = date:%q prev:%v prem:%v live:%v", first.Date, first.PreviouslyShown, first.Premiere, first.Live)
+	}
+	if len(got[1].EpisodeNums) != maxListItems {
+		t.Errorf("len(EpisodeNums) = %d, want %d", len(got[1].EpisodeNums), maxListItems)
+	}
+
+	malformed := `<tv><programme channel="ch1" start="20261130180000 +0000"><episode-num>unclosed</programme></tv>`
+	if err := Parse(strings.NewReader(malformed), Handler{Programme: func(Programme) error { return nil }}); err == nil {
+		t.Fatal("expected error for malformed episode-num")
+	}
+}

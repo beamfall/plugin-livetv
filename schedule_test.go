@@ -1000,3 +1000,66 @@ https://stream.example.test/solo
 		t.Fatalf("conflicts = %+v, want one exact and one plain claim %+v", conflicts, want)
 	}
 }
+
+func TestScheduleSurfacesProgrammeMetadata(t *testing.T) {
+	playlist := "#EXTM3U\n#EXTINF:-1 tvg-id=\"ch1\",Ch1\nhttps://stream.example.test/ch1\n"
+	guide := `<tv>
+  <channel id="ch1"><display-name>Ch1</display-name></channel>
+  <programme channel="ch1" start="20261201080000 +0000" stop="20261201083000 +0000">
+    <title>Onscreen + Subtitle</title>
+    <sub-title>Pilot</sub-title>
+    <category>Drama</category>
+    <episode-num system="xmltv_ns">0.4.0/1</episode-num>
+    <episode-num system="onscreen">1x05</episode-num>
+    <date>2026</date>
+    <live/>
+    <premiere/>
+    <previously-shown/>
+  </programme>
+  <programme channel="ch1" start="20261201083000 +0000" stop="20261201090000 +0000">
+    <title>XMLTV NS Only</title>
+    <episode-num system="xmltv_ns">1.11.0/1</episode-num>
+  </programme>
+  <programme channel="ch1" start="20261201090000 +0000" stop="20261201093000 +0000">
+    <title>Season Only</title>
+    <episode-num system="xmltv_ns">2</episode-num>
+  </programme>
+  <programme channel="ch1" start="20261201093000 +0000" stop="20261201100000 +0000">
+    <title>Episode Only</title>
+    <episode-num system="xmltv_ns">.6.</episode-num>
+  </programme>
+  <programme channel="ch1" start="20261201100000 +0000" stop="20261201103000 +0000">
+    <title>Fallback System</title>
+    <episode-num system="xmltv_ns">-1.x</episode-num>
+    <episode-num system="dd_progid">EP01234</episode-num>
+  </programme>
+</tv>`
+	f := &fakeFetcher{docs: map[string][]byte{testPlaylistURL: []byte(playlist), testGuideURL: []byte(guide)}}
+	p := newTestProvider(t, Config{PlaylistURL: testPlaylistURL, GuideURL: testGuideURL}, f)
+	slots, err := p.Schedule(context.Background(), testWindow)
+	if err != nil {
+		t.Fatalf("Schedule: %v", err)
+	}
+	if len(slots) != 5 {
+		t.Fatalf("len(slots) = %d, want 5", len(slots))
+	}
+	if slots[0].Subtitle != "1x05 · Pilot" {
+		t.Errorf("slots[0].Subtitle = %q, want %q", slots[0].Subtitle, "1x05 · Pilot")
+	}
+	wantTags := []string{"Drama", "Live", "Premiere", "Repeat", "2026"}
+	if fmt.Sprint(slots[0].Tags) != fmt.Sprint(wantTags) {
+		t.Errorf("slots[0].Tags = %v, want %v", slots[0].Tags, wantTags)
+	}
+	if slots[1].Subtitle != "S02E12" {
+		t.Errorf("slots[1].Subtitle = %q, want %q", slots[1].Subtitle, "S02E12")
+	}
+	if slots[2].Subtitle != "S03" {
+		t.Errorf("slots[2].Subtitle = %q, want %q", slots[2].Subtitle, "S03")
+	}
+	if slots[3].Subtitle != "E07" {
+		t.Errorf("slots[3].Subtitle = %q, want %q", slots[3].Subtitle, "E07")
+	}
+	if slots[4].Subtitle != "-1.x" {
+		t.Errorf("slots[4].Subtitle = %q, want %q", slots[4].Subtitle, "-1.x")
+	}
+}

@@ -3,6 +3,7 @@ package livetv_test
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -141,5 +142,19 @@ func TestPlaylistSetupValidatorRefusesTunerType(t *testing.T) {
 	want := []sdk.LibrarySetupRefusal{{Field: sdk.SetupFieldUnknown, Index: -1, Code: sdk.SetupRefusalOption}}
 	if !slices.Equal(got, want) {
 		t.Fatalf("refusals = %+v, want %+v", got, want)
+	}
+}
+
+func TestTunerBundleCertificationScale(t *testing.T) {
+	tuner := livetv.TunerBundle()
+	main := livetv.Bundle()
+	if !slices.Equal(tuner.CertificationScale, main.CertificationScale) || len(tuner.CertificationScale) == 0 {
+		t.Fatalf("TunerBundle().CertificationScale = %v, want non-empty %v", tuner.CertificationScale, main.CertificationScale)
+	}
+	if len(tuner.MediaFields) != 1 || tuner.MediaFields[0].Name != "certification" || tuner.MediaFields[0].Type != "text" {
+		t.Fatalf("TunerBundle().MediaFields = %+v, want certification text field", tuner.MediaFields)
+	}
+	if !maps.Equal(tuner.MediaFields[0].Label, main.MediaFields[0].Label) {
+		t.Fatalf("MediaFields[0].Label = %+v, want %+v", tuner.MediaFields[0].Label, main.MediaFields[0].Label)
 	}
 }

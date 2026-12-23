@@ -3,6 +3,7 @@ package livetv
 import (
 	"context"
 	"net/netip"
+	"slices"
 	"strings"
 
 	sdk "github.com/beamfall/plugin-sdk"
@@ -34,6 +35,13 @@ func TunerBundle() sdk.Bundle {
 		MediaLabel:         sdk.LocaleString{"en": "Channel", "fr": "Chaîne"},
 		MediaClasses:       []string{"video"},
 		FeatureEligibility: []string{sdk.FeatureLiveSource},
+		// Guide entries carry a certification on the scale below, so a
+		// managed Profile's ceiling withholds entries above it.
+		MediaFields: []sdk.FieldSpec{
+			{Name: "certification", Type: "text",
+				Label: sdk.LocaleString{"en": "Certification", "fr": "Classification"}},
+		},
+		CertificationScale: slices.Clone(certificationScale),
 		LibraryTypes: []sdk.LibraryTypeSpec{{
 			ID:          tunerLibraryTypeID,
 			DisplayName: sdk.LocaleString{"en": "Network tuner", "fr": "Tuner réseau"},

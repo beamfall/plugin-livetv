@@ -927,15 +927,99 @@ func (g *guideCollector) slots() ([]sdk.ScheduleSlot, error) {
 				Start:      p.Start,
 				End:        p.Stop,
 				Title:      p.Title,
-				Subtitle:   p.SubTitle,
+				Subtitle:   slotSubtitle(p),
 				Summary:    p.Desc,
-				Tags:       slices.Clone(p.Categories),
+				Tags:       slotTags(p),
 				ArtworkRef: artworkRef(p.Icon),
 				Rating:     slotRating(p.Ratings),
 			})
 		}
 	}
 	return out, nil
+}
+
+func slotSubtitle(p xmltv.Programme) string {
+	ep := formatEpisodeNums(p.EpisodeNums)
+	switch {
+	case ep != "" && p.SubTitle != "":
+		return ep + " · " + p.SubTitle
+	case ep != "":
+		return ep
+	default:
+		return p.SubTitle
+	}
+}
+
+func formatEpisodeNums(nums []xmltv.EpisodeNum) string {
+	var xmltvNS, fallback string
+	for _, n := range nums {
+		switch n.System {
+		case "onscreen", "":
+			return n.Value
+		case "xmltv_ns":
+			if xmltvNS == "" {
+				xmltvNS = formatXMLTVNS(n.Value)
+			}
+		}
+		if fallback == "" {
+			fallback = n.Value
+		}
+	}
+	if xmltvNS != "" {
+		return xmltvNS
+	}
+	return fallback
+}
+
+// formatXMLTVNS formats zero-based "season.episode.part" values such as
+// "0.4.0/1" into "S01E05". Unparseable or empty season/episode parts are
+// omitted; if neither season nor episode parses, it returns "".
+func formatXMLTVNS(raw string) string {
+	parts := strings.Split(raw, ".")
+	parsePart := func(idx int) (int, bool) {
+		if idx >= len(parts) {
+			return 0, false
+		}
+		s, _, _ := strings.Cut(parts[idx], "/")
+		s = strings.TrimSpace(s)
+		if s == "" {
+			return 0, false
+		}
+		v, err := strconv.Atoi(s)
+		if err != nil || v < 0 {
+			return 0, false
+		}
+		return v + 1, true
+	}
+	season, hasSeason := parsePart(0)
+	episode, hasEpisode := parsePart(1)
+	switch {
+	case hasSeason && hasEpisode:
+		return fmt.Sprintf("S%02dE%02d", season, episode)
+	case hasSeason:
+		return fmt.Sprintf("S%02d", season)
+	case hasEpisode:
+		return fmt.Sprintf("E%02d", episode)
+	default:
+		return ""
+	}
+}
+
+func slotTags(p xmltv.Programme) []string {
+	tags := slices.Clone(p.Categories)
+	if p.Live {
+		tags = append(tags, "Live")
+	}
+	if p.Premiere {
+		tags = append(tags, "Premiere")
+	}
+	if p.PreviouslyShown {
+		tags = append(tags, "Repeat")
+	}
+	if p.Date != "" {
+		tags = append(tags, p.Date)
+	}
+	return tags
 }
 
 func compareGuideProgrammes(a, b xmltv.Programme) int {

@@ -51,6 +51,21 @@ type Programme struct {
 	Icon string
 	// Ratings are the rating values with their rating system.
 	Ratings []Rating
+	// EpisodeNums are the episode numbers with their numbering system.
+	EpisodeNums []EpisodeNum
+	// Date is the first non-empty <date> value (e.g. production year).
+	Date string
+	// PreviouslyShown, Premiere, and Live record the presence of the
+	// corresponding XMLTV programme flags.
+	PreviouslyShown bool
+	Premiere        bool
+	Live            bool
+}
+
+// EpisodeNum is one <episode-num> element.
+type EpisodeNum struct {
+	System string
+	Value  string
 }
 
 // Rating is one <rating> element.
@@ -267,16 +282,51 @@ func (list *ratingList) UnmarshalXML(d *xml.Decoder, start xml.StartElement) err
 	return nil
 }
 
+type episodeNumList []EpisodeNum
+
+func (list *episodeNumList) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
+	if len(*list) == maxListItems {
+		return d.Skip()
+	}
+	var system string
+	for _, attr := range start.Attr {
+		if attr.Name.Local == "system" {
+			system = clip(attr.Value)
+			break
+		}
+	}
+	value, err := decodeBoundedText(d, start)
+	if err != nil {
+		return err
+	}
+	if value != "" {
+		*list = append(*list, EpisodeNum{System: system, Value: value})
+	}
+	return nil
+}
+
+type xmlFlag bool
+
+func (flag *xmlFlag) UnmarshalXML(d *xml.Decoder, _ xml.StartElement) error {
+	*flag = true
+	return d.Skip()
+}
+
 type rawProgramme struct {
-	Start      string     `xml:"start,attr"`
-	Stop       string     `xml:"stop,attr"`
-	Channel    string     `xml:"channel,attr"`
-	Title      firstText  `xml:"title"`
-	SubTitle   firstText  `xml:"sub-title"`
-	Desc       firstText  `xml:"desc"`
-	Categories textList   `xml:"category"`
-	Icon       firstIcon  `xml:"icon"`
-	Ratings    ratingList `xml:"rating"`
+	Start           string         `xml:"start,attr"`
+	Stop            string         `xml:"stop,attr"`
+	Channel         string         `xml:"channel,attr"`
+	Title           firstText      `xml:"title"`
+	SubTitle        firstText      `xml:"sub-title"`
+	Desc            firstText      `xml:"desc"`
+	Categories      textList       `xml:"category"`
+	Icon            firstIcon      `xml:"icon"`
+	Ratings         ratingList     `xml:"rating"`
+	EpisodeNums     episodeNumList `xml:"episode-num"`
+	Date            firstText      `xml:"date"`
+	PreviouslyShown xmlFlag        `xml:"previously-shown"`
+	Premiere        xmlFlag        `xml:"premiere"`
+	Live            xmlFlag        `xml:"live"`
 }
 
 func decodeChannel(d *xml.Decoder, start xml.StartElement, fn func(Channel) error) error {
@@ -309,15 +359,20 @@ func decodeProgramme(d *xml.Decoder, start xml.StartElement, fn func(Programme) 
 	}
 	stop, _ := ParseTime(clip(raw.Stop))
 	p := Programme{
-		Channel:    channel,
-		Start:      begin,
-		Stop:       stop,
-		Title:      string(raw.Title),
-		SubTitle:   string(raw.SubTitle),
-		Desc:       string(raw.Desc),
-		Categories: raw.Categories,
-		Icon:       string(raw.Icon),
-		Ratings:    raw.Ratings,
+		Channel:         channel,
+		Start:           begin,
+		Stop:            stop,
+		Title:           string(raw.Title),
+		SubTitle:        string(raw.SubTitle),
+		Desc:            string(raw.Desc),
+		Categories:      raw.Categories,
+		Icon:            string(raw.Icon),
+		Ratings:         raw.Ratings,
+		EpisodeNums:     raw.EpisodeNums,
+		Date:            string(raw.Date),
+		PreviouslyShown: bool(raw.PreviouslyShown),
+		Premiere:        bool(raw.Premiere),
+		Live:            bool(raw.Live),
 	}
 	return fn(p)
 }

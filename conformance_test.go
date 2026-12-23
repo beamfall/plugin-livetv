@@ -87,3 +87,44 @@ func TestBundleDeclaresLibraryTypes(t *testing.T) {
 		}
 	}
 }
+
+func TestBundleHomeRowsAndMediaSubtitle(t *testing.T) {
+	b := livetv.Bundle()
+	if len(b.HomeRows) != 2 {
+		t.Fatalf("len(HomeRows) = %d, want 2", len(b.HomeRows))
+	}
+	wantRows := []struct {
+		id         string
+		sourceKind string
+	}{
+		{id: "recent-channels", sourceKind: "recently-played"},
+		{id: "all-channels", sourceKind: "all-items"},
+	}
+	suggested := 0
+	for i, want := range wantRows {
+		got := b.HomeRows[i]
+		if got.ID != want.id || got.Source.Kind != want.sourceKind || got.Kind != "shelf" || !got.Suggested {
+			t.Errorf("HomeRows[%d] = %+v, want id=%q source=%q kind=shelf suggested=true", i, got, want.id, want.sourceKind)
+		}
+		if got.Suggested {
+			suggested++
+		}
+	}
+	if suggested > sdk.MaxSuggestedHomeRows {
+		t.Fatalf("suggested home rows = %d, want <= %d", suggested, sdk.MaxSuggestedHomeRows)
+	}
+
+	if got := sdk.RenderMediaSubtitle(b.MediaSubtitle, "en", func(name string) (string, bool) {
+		if name == "certification" {
+			return "TV-14", true
+		}
+		return "", false
+	}); got != "TV-14" {
+		t.Fatalf("RenderMediaSubtitle(present) = %q, want %q", got, "TV-14")
+	}
+	if got := sdk.RenderMediaSubtitle(b.MediaSubtitle, "en", func(string) (string, bool) {
+		return "", false
+	}); got != "" {
+		t.Fatalf("RenderMediaSubtitle(missing) = %q, want empty", got)
+	}
+}

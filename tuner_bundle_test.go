@@ -158,3 +158,30 @@ func TestTunerBundleCertificationScale(t *testing.T) {
 		t.Fatalf("MediaFields[0].Label = %+v, want %+v", tuner.MediaFields[0].Label, main.MediaFields[0].Label)
 	}
 }
+
+func TestTunerBundleHomeRowsAndMediaSubtitle(t *testing.T) {
+	tuner := livetv.TunerBundle()
+	if len(tuner.HomeRows) != 2 {
+		t.Fatalf("len(TunerBundle().HomeRows) = %d, want 2", len(tuner.HomeRows))
+	}
+	suggested := 0
+	for i, row := range tuner.HomeRows {
+		if row.Kind != "shelf" || !row.Suggested {
+			t.Errorf("TunerBundle().HomeRows[%d] = %+v, want kind=shelf suggested=true", i, row)
+		}
+		if row.Suggested {
+			suggested++
+		}
+	}
+	if suggested > sdk.MaxSuggestedHomeRows {
+		t.Fatalf("suggested home rows = %d, want <= %d", suggested, sdk.MaxSuggestedHomeRows)
+	}
+	if got := sdk.RenderMediaSubtitle(tuner.MediaSubtitle, "en", func(name string) (string, bool) {
+		if name == "certification" {
+			return "TV-PG", true
+		}
+		return "", false
+	}); got != "TV-PG" {
+		t.Fatalf("RenderMediaSubtitle(present) = %q, want %q", got, "TV-PG")
+	}
+}

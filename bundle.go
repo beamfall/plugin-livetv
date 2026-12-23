@@ -48,6 +48,7 @@ func Bundle() sdk.Bundle {
 			{Name: "certification", Type: "text",
 				Label: sdk.LocaleString{"en": "Certification", "fr": "Classification"}},
 		},
+		MediaSubtitle:      []sdk.LocaleString{{"en": "{certification}"}},
 		CertificationScale: slices.Clone(certificationScale),
 		LibraryTypes: []sdk.LibraryTypeSpec{{
 			ID:          "live",
@@ -98,5 +99,29 @@ func Bundle() sdk.Bundle {
 			ArtworkSlot: "poster",
 			Source:      sdk.SourceSpec{Kind: "all-items"},
 		}}}},
+		HomeRows: []sdk.HomeRowSpec{
+			{
+				SectionSpec: sdk.SectionSpec{
+					ID:            "recent-channels",
+					Kind:          "shelf",
+					Title:         sdk.LocaleString{"en": "Recent Channels", "fr": "Chaînes récentes"},
+					ArtworkSlot:   "poster",
+					HideWhenEmpty: true,
+					Source:        sdk.SourceSpec{Kind: "recently-played"},
+				},
+				Suggested: true,
+			},
+			{
+				SectionSpec: sdk.SectionSpec{
+					ID:            "all-channels",
+					Kind:          "shelf",
+					Title:         sdk.LocaleString{"en": "All Channels", "fr": "Toutes les chaînes"},
+					ArtworkSlot:   "poster",
+					HideWhenEmpty: true,
+					Source:        sdk.SourceSpec{Kind: "all-items"},
+				},
+				Suggested: true,
+			},
+		},
 	}
 }

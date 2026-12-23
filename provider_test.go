@@ -1,10 +1,13 @@
 package livetv
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
 	"strings"
 	"testing"
 
@@ -196,5 +199,50 @@ func TestResolveRejectsInvalidOrigin(t *testing.T) {
 	_, err := p.Resolve(context.Background(), sourceKey("Bad"))
 	if !errors.Is(err, sdk.ErrInvalidLiveOrigin) {
 		t.Fatalf("err = %v, want ErrInvalidLiveOrigin", err)
+	}
+}
+
+func TestLineupPreservesLastGoodOnEmptyResponse(t *testing.T) {
+	f := fixtureFetcher(t)
+	p := newTestProvider(t, Config{PlaylistURL: testPlaylistURL}, f)
+	first, err := p.Lineup(context.Background())
+	if err != nil || len(first) == 0 {
+		t.Fatalf("initial Lineup() = (%d, %v)", len(first), err)
+	}
+
+	f.docs[testPlaylistURL] = []byte{}
+	second, err := p.Lineup(context.Background())
+	if err != nil {
+		t.Fatalf("Lineup() on empty 200 err = %v", err)
+	}
+	if len(second) != len(first) {
+		t.Fatalf("Lineup() wiped last-good lineup: got %d, want %d", len(second), len(first))
+	}
+}
+
+func TestGuideReaderEnforcesGzipExpansionRatio(t *testing.T) {
+	var buf strings.Builder
+	buf.WriteString("<tv>")
+	for range 2 << 20 {
+		buf.WriteByte(' ')
+	}
+	buf.WriteString("</tv>")
+
+	var gz bytes.Buffer
+	zw := gzip.NewWriter(&gz)
+	if _, err := zw.Write([]byte(buf.String())); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	r, err := guideReader(gz.Bytes())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = io.ReadAll(r)
+	if !errors.Is(err, errTooLarge) {
+		t.Fatalf("guideReader expansion err = %v, want errTooLarge", err)
 	}
 }

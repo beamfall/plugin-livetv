@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"maps"
 	"net/url"
 	"slices"
@@ -197,6 +198,11 @@ func (p *Provider) refresh(ctx context.Context) (*lineup, error) {
 	}
 	l := buildLineup(m3u.Parse(data), p.cfg)
 	p.mu.Lock()
+	defer p.mu.Unlock()
+	if len(l.sources) == 0 && p.current != nil && len(p.current.sources) > 0 {
+		slog.WarnContext(ctx, "livetv: empty playlist response; preserving last-good lineup", "config", p.cfg)
+		return p.current, nil
+	}
 	p.current = l
 	p.lineupGeneration++
 	p.scheduleCache = nil
@@ -205,7 +211,6 @@ func (p *Provider) refresh(ctx context.Context) (*lineup, error) {
 		call.invalidated = true
 		call.cancel()
 	}
-	p.mu.Unlock()
 	return l, nil
 }
 
@@ -630,8 +635,13 @@ var (
 	errScheduleInvalidated = errors.New("livetv: schedule invalidated by lineup refresh")
 )
 
+const (
+	maxGuideExpansionRatio int64 = 64
+	maxGuideExpansionSlack int64 = 64 << 10
+)
+
 // guideReader returns a reader over the guide, decompressing gzip within
-// MaxGuideDecodedBytes.
+// MaxGuideDecodedBytes and an expansion-ratio budget.
 func guideReader(data []byte) (io.Reader, error) {
 	if !bytes.HasPrefix(data, []byte{0x1f, 0x8b}) {
 		return bytes.NewReader(data), nil
@@ -640,7 +650,8 @@ func guideReader(data []byte) (io.Reader, error) {
 	if err != nil {
 		return nil, &guideReadError{cause: err}
 	}
-	return &cappedReader{r: zr, left: guideDecodedLimit}, nil
+	ratioLimit := int64(len(data))*maxGuideExpansionRatio + maxGuideExpansionSlack
+	return &cappedReader{r: zr, left: min(guideDecodedLimit, ratioLimit)}, nil
 }
 
 // guideDecodedLimit is MaxGuideDecodedBytes; tests lower it.

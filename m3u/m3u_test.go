@@ -132,3 +132,55 @@ func TestParseSingleQuotedValueWithComma(t *testing.T) {
 		t.Fatalf("Entries =\n%#v\nwant\n%#v", p.Entries, want)
 	}
 }
+
+func TestParseCatchupAndShiftAttributes(t *testing.T) {
+	data := "#EXTM3U\n" +
+		`#EXTINF:-1 tvg-id="c1" tvg-shift="+2" catchup="append" catchup-days="7" catchup-source="?utc={utc}&lutc={lutc}",Append Channel` + "\n" +
+		"https://h.example.test/c1\n" +
+		`#EXTINF:-1 tvg-id="c2" TVG-SHIFT="-1.5" CATCHUP="default" CATCHUP-DAYS="3" CATCHUP-SOURCE="https://user:secret@catchup.example.test/{utc}.m3u8",URL Catchup` + "\n" +
+		"https://h.example.test/c2\n" +
+		`#EXTINF:-1 tvg-id="c3" catchup="fs" catchup-source="//cdn.example.test/archive/{utc}.ts",ProtoRel Catchup` + "\n" +
+		"https://h.example.test/c3\n" +
+		`#EXTINF:-1 tvg-id="c4" catchup="shift" catchup-source="user:pass@host.example.test/path",Userinfo Catchup` + "\n" +
+		"https://h.example.test/c4\n" +
+		`#EXTINF:-1 tvg-id="c5" catchup="default" catchup-source="http:opaque-target",Opaque Catchup` + "\n" +
+		"https://h.example.test/c5\n" +
+		`#EXTINF:-1 tvg-id="c6" catchup="default" catchup-source="",Empty Catchup` + "\n" +
+		"https://h.example.test/c6\n"
+
+	p := Parse([]byte(data))
+	want := []Entry{
+		{
+			Title: "Append Channel", GuideID: "c1", URL: "https://h.example.test/c1",
+			Shift: "+2", Catchup: "append", CatchupDays: "7", CatchupSource: "?utc={utc}&lutc={lutc}",
+		},
+		{
+			Title: "URL Catchup", GuideID: "c2", URL: "https://h.example.test/c2",
+			Shift: "-1.5", Catchup: "default", CatchupDays: "3", CatchupSource: "[redacted]",
+		},
+		{
+			Title: "ProtoRel Catchup", GuideID: "c3", URL: "https://h.example.test/c3",
+			Catchup: "fs", CatchupSource: "[redacted]",
+		},
+		{
+			Title: "Userinfo Catchup", GuideID: "c4", URL: "https://h.example.test/c4",
+			Catchup: "shift", CatchupSource: "[redacted]",
+		},
+		{
+			Title: "Opaque Catchup", GuideID: "c5", URL: "https://h.example.test/c5",
+			Catchup: "default", CatchupSource: "[redacted]",
+		},
+		{
+			Title: "Empty Catchup", GuideID: "c6", URL: "https://h.example.test/c6",
+			Catchup: "default", CatchupSource: "",
+		},
+	}
+	if !reflect.DeepEqual(p.Entries, want) {
+		t.Fatalf("Entries =\n%#v\nwant\n%#v", p.Entries, want)
+	}
+	for _, e := range p.Entries {
+		if strings.Contains(e.CatchupSource, "secret") || strings.Contains(e.CatchupSource, "pass") || strings.Contains(e.CatchupSource, "example.test") {
+			t.Errorf("entry %q leaked sensitive CatchupSource: %q", e.GuideID, e.CatchupSource)
+		}
+	}
+}

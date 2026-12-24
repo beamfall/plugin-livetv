@@ -219,12 +219,8 @@ func TestScheduleIncludesAnImplicitSlotStartingBeforeTheWindow(t *testing.T) {
 }
 
 func BenchmarkGuideCollectorProgrammeAfterWindow(b *testing.B) {
-	collector := guideCollector{
-		ctx: context.Background(), window: testWindow,
-		lineup:        &lineup{byGuideID: map[string][]string{"known": {"source-1", "source-2"}}},
-		after:         map[string]time.Time{},
-		exactGuideIDs: map[string]bool{},
-	}
+	known := &lineup{byGuideID: map[string][]string{"known": {"source-1", "source-2"}}}
+	collector := newGuideCollector(b.Context(), known, testWindow)
 	programme := xmltv.Programme{Channel: "known", Start: testWindow.To}
 	b.ReportAllocs()
 	for b.Loop() {

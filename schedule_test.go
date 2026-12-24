@@ -1063,3 +1063,28 @@ func TestScheduleSurfacesProgrammeMetadata(t *testing.T) {
 		t.Errorf("slots[4].Subtitle = %q, want %q", slots[4].Subtitle, "-1.x")
 	}
 }
+
+func TestEpisodeNumsNeverShowDatabaseIDs(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		nums []xmltv.EpisodeNum
+		want string
+	}{
+		{"film", []xmltv.EpisodeNum{{System: "dd_progid", Value: "MV00012345.0000"}}, ""},
+		{"other databases", []xmltv.EpisodeNum{
+			{System: "themoviedb.org", Value: "movie/603"},
+			{System: "thetvdb.com", Value: "episode/1"},
+			{System: "IMDB.com", Value: "title/tt0133093"},
+		}, ""},
+		{"beside a number", []xmltv.EpisodeNum{
+			{System: "dd_progid", Value: "EP00012345.0006"}, {System: "xmltv_ns", Value: "0.5."},
+		}, "S01E06"},
+		{"other systems", []xmltv.EpisodeNum{
+			{System: "dd_progid", Value: "EP00012345.0006"}, {System: "common", Value: "S01E06"},
+		}, "S01E06"},
+	} {
+		if got := formatEpisodeNums(tc.nums); got != tc.want {
+			t.Errorf("%s: formatEpisodeNums = %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}

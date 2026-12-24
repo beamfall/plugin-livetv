@@ -962,6 +962,12 @@ func slotSubtitle(p xmltv.Programme) string {
 	}
 }
 
+// episodeIDSystems are episode-num systems that carry a database key, not a
+// number to show ("MV00012345.0000", "movie/603").
+var episodeIDSystems = map[string]bool{
+	"dd_progid": true, "imdb.com": true, "themoviedb.org": true, "thetvdb.com": true,
+}
+
 func formatEpisodeNums(nums []xmltv.EpisodeNum) string {
 	var xmltvNS, fallback string
 	for _, n := range nums {
@@ -973,7 +979,7 @@ func formatEpisodeNums(nums []xmltv.EpisodeNum) string {
 				xmltvNS = formatXMLTVNS(n.Value)
 			}
 		}
-		if fallback == "" {
+		if fallback == "" && !episodeIDSystems[strings.ToLower(n.System)] {
 			fallback = n.Value
 		}
 	}

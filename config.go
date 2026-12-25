@@ -48,6 +48,13 @@ type Config struct {
 // contains an address or header value.
 var ErrInvalidConfig = errors.New("livetv: invalid configuration")
 
+// deniedConfigHeaders are lower-case header names the host sets itself or
+// that would change request framing or routing.
+var deniedConfigHeaders = []string{
+	"host", "content-length", "transfer-encoding", "connection",
+	"upgrade", "te", "trailer", "keep-alive",
+}
+
 // validate checks c without echoing any address or header value.
 func (c Config) validate() error {
 	if !validDocumentURL(c.PlaylistURL) {
@@ -56,8 +63,30 @@ func (c Config) validate() error {
 	if c.GuideURL != "" && !validDocumentURL(c.GuideURL) {
 		return fmt.Errorf("%w: the guide address must be an absolute http or https address", ErrInvalidConfig)
 	}
+	if err := validateHeaders(c.PlaylistHeaders, "playlist"); err != nil {
+		return err
+	}
+	if err := validateHeaders(c.GuideHeaders, "guide"); err != nil {
+		return err
+	}
 	if c.MaxTunes < 0 {
 		return fmt.Errorf("%w: the tune limit cannot be negative", ErrInvalidConfig)
+	}
+	return nil
+}
+
+// validateHeaders checks header names and values without echoing either.
+func validateHeaders(headers map[string]string, document string) error {
+	for name, value := range headers {
+		lower := strings.ToLower(name)
+		switch {
+		case !isHeaderToken(name):
+			return fmt.Errorf("%w: a %s header name is not a valid token", ErrInvalidConfig, document)
+		case strings.HasPrefix(lower, "proxy-") || slices.Contains(deniedConfigHeaders, lower):
+			return fmt.Errorf("%w: a %s header name is reserved", ErrInvalidConfig, document)
+		case containsControl(value):
+			return fmt.Errorf("%w: a %s header value contains a control character", ErrInvalidConfig, document)
+		}
 	}
 	return nil
 }
@@ -67,6 +96,13 @@ func (c Config) validate() error {
 func validDocumentURL(raw string) bool {
 	u, err := url.Parse(raw)
 	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Hostname() != "" && u.User == nil
+}
+
+// validHTTPSDocumentURL reports an absolute https address with a host and no
+// user information. Untrusted playlist guide hints must use HTTPS.
+func validHTTPSDocumentURL(raw string) bool {
+	u, err := url.Parse(raw)
+	return err == nil && u.Scheme == "https" && u.Hostname() != "" && u.User == nil
 }
 
 const redacted = "[redacted]"

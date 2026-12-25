@@ -122,13 +122,27 @@ func TestProviderRedactsWhenFormatted(t *testing.T) {
 
 func TestNewProviderValidates(t *testing.T) {
 	for name, cfg := range map[string]Config{
-		"no playlist":        {},
-		"playlist ftp":       {PlaylistURL: "ftp://lists.example.test/x.m3u"},
-		"playlist userinfo":  {PlaylistURL: "https://user:s3cret@lists.example.test/x.m3u"},
-		"playlist relative":  {PlaylistURL: "/x.m3u"},
-		"playlist bad":       {PlaylistURL: "https://lists.example.test/%zz"},
-		"guide no host":      {PlaylistURL: testPlaylistURL, GuideURL: "https:///epg.xml"},
-		"negative max tunes": {PlaylistURL: testPlaylistURL, MaxTunes: -1},
+		"no playlist":                     {},
+		"playlist ftp":                    {PlaylistURL: "ftp://lists.example.test/x.m3u"},
+		"playlist userinfo":               {PlaylistURL: "https://user:s3cret@lists.example.test/x.m3u"},
+		"playlist relative":               {PlaylistURL: "/x.m3u"},
+		"playlist bad":                    {PlaylistURL: "https://lists.example.test/%zz"},
+		"guide no host":                   {PlaylistURL: testPlaylistURL, GuideURL: "https:///epg.xml"},
+		"negative max tunes":              {PlaylistURL: testPlaylistURL, MaxTunes: -1},
+		"playlist header empty name":      {PlaylistURL: testPlaylistURL, PlaylistHeaders: map[string]string{"": testSecret}},
+		"playlist header space in name":   {PlaylistURL: testPlaylistURL, PlaylistHeaders: map[string]string{"Bad Name": testSecret}},
+		"playlist header colon in name":   {PlaylistURL: testPlaylistURL, PlaylistHeaders: map[string]string{"Bad:Name": testSecret}},
+		"playlist header crlf in name":    {PlaylistURL: testPlaylistURL, PlaylistHeaders: map[string]string{"Bad\r\nName": testSecret}},
+		"playlist header reserved host":   {PlaylistURL: testPlaylistURL, PlaylistHeaders: map[string]string{"Host": "evil.example.test"}},
+		"playlist header reserved length": {PlaylistURL: testPlaylistURL, PlaylistHeaders: map[string]string{"Content-Length": "42"}},
+		"playlist header reserved te":     {PlaylistURL: testPlaylistURL, PlaylistHeaders: map[string]string{"TE": "trailers"}},
+		"playlist header reserved proxy":  {PlaylistURL: testPlaylistURL, PlaylistHeaders: map[string]string{"Proxy-Authorization": testSecret}},
+		"playlist header crlf in value":   {PlaylistURL: testPlaylistURL, PlaylistHeaders: map[string]string{"Authorization": testSecret + "\r\nX-Injected: 1"}},
+		"playlist header nul in value":    {PlaylistURL: testPlaylistURL, PlaylistHeaders: map[string]string{"X-Api-Key": "s3cret\x00value"}},
+		"guide header invalid name":       {PlaylistURL: testPlaylistURL, GuideURL: testGuideURL, GuideHeaders: map[string]string{"Bad Header": testSecret}},
+		"guide header reserved host":      {PlaylistURL: testPlaylistURL, GuideURL: testGuideURL, GuideHeaders: map[string]string{"host": "evil.example.test"}},
+		"guide header reserved proxy":     {PlaylistURL: testPlaylistURL, GuideURL: testGuideURL, GuideHeaders: map[string]string{"proxy-s3cret": "1"}},
+		"guide header lf in value":        {PlaylistURL: testPlaylistURL, GuideURL: testGuideURL, GuideHeaders: map[string]string{"X-Api-Key": "s3cret\nvalue"}},
 	} {
 		_, err := NewProvider(cfg, &fakeFetcher{})
 		if !errors.Is(err, ErrInvalidConfig) {

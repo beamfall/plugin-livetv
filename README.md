@@ -36,7 +36,7 @@ goes through core's egress and SSRF limits.
   in. Credentials in the stream address move into an `Authorization` header,
   and per-entry user agent and referrer options become request headers.
 - **Guide.** The XMLTV guide (`Config.GuideURL`, or the address the playlist
-  advertises; plain or gzip, at most 128 MiB fetched and 1 GiB decoded) is
+  advertises; plain or gzip, at most 128 MiB fetched and 256 MiB decoded) is
   read as a stream. Programmes match sources by guide id, then by display
   name. A missing stop time is taken from the next programme. Ratings are
   normalized to the bundle's certification scale. A rating off the scale is

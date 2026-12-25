@@ -33,7 +33,11 @@ const (
 	// MaxGuideBytes caps the guide document as fetched, plain or gzip.
 	MaxGuideBytes = 128 << 20
 	// MaxGuideDecodedBytes caps a gzip guide after decompression.
-	MaxGuideDecodedBytes = 1 << 30
+	MaxGuideDecodedBytes = 256 << 20
+	// maxRetainedGuideBytes bounds aggregate string bytes retained inside
+	// guideCollector across matched channels and programmes, so even
+	// maximum-sized programmes under the item count caps cannot exhaust memory.
+	maxRetainedGuideBytes int64 = 64 << 20
 	// maxProgrammesPerChannel caps the programmes held per guide channel
 	// while a guide is read, before the window and slot caps apply.
 	maxProgrammesPerChannel = 4 * sdk.MaxSlotsPerLiveSource
@@ -66,6 +70,7 @@ var (
 	relevantGuideChannelLimit     = maxRelevantGuideChannels
 	relevantGuideAssociationLimit = maxRelevantGuideAssociations
 	retainedGuideProgrammeLimit   = maxRetainedGuideProgrammes
+	retainedGuideBytesLimit       = maxRetainedGuideBytes
 	scheduleSlotLimit             = maxScheduleSlots
 	inflightScheduleLimit         = maxInflightScheduleCalls
 )
@@ -615,7 +620,7 @@ func (p *Provider) loadSchedule(ctx context.Context, l *lineup, window sdk.Sched
 
 func firstValid(urls []string) string {
 	for _, u := range urls {
-		if validDocumentURL(u) {
+		if validHTTPSDocumentURL(u) {
 			return u
 		}
 	}
@@ -707,6 +712,7 @@ type guideCollector struct {
 	relevant             map[string]bool
 	retainedAssociations int
 	retainedProgrammes   int
+	retainedBytes        int64
 	// nameMatch is the one-to-one display-name match per guide channel,
 	// settled once the whole guide is read.
 	nameMatch map[string]string
@@ -753,6 +759,9 @@ func (g *guideCollector) markRelevant(channelID string) error {
 	if len(g.relevant) >= relevantGuideChannelLimit {
 		return errGuideResourceLimit
 	}
+	if err := g.retainBytes(len(channelID)); err != nil {
+		return err
+	}
 	g.relevant[channelID] = true
 	return nil
 }
@@ -763,6 +772,37 @@ func (g *guideCollector) retainProgramme() error {
 	}
 	g.retainedProgrammes++
 	return nil
+}
+
+func (g *guideCollector) retainBytes(n int) error {
+	if int64(n) > retainedGuideBytesLimit-g.retainedBytes {
+		return errGuideResourceLimit
+	}
+	g.retainedBytes += int64(n)
+	return nil
+}
+
+func (g *guideCollector) replaceProgrammeBytes(oldP, newP xmltv.Programme) error {
+	delta := int64(programmeBytes(newP)) - int64(programmeBytes(oldP))
+	if delta > retainedGuideBytesLimit-g.retainedBytes {
+		return errGuideResourceLimit
+	}
+	g.retainedBytes += delta
+	return nil
+}
+
+func programmeBytes(p xmltv.Programme) int {
+	n := len(p.Channel) + len(p.Title) + len(p.SubTitle) + len(p.Desc) + len(p.Icon) + len(p.Date)
+	for _, cat := range p.Categories {
+		n += len(cat)
+	}
+	for _, r := range p.Ratings {
+		n += len(r.System) + len(r.Value)
+	}
+	for _, ep := range p.EpisodeNums {
+		n += len(ep.System) + len(ep.Value)
+	}
+	return n
 }
 
 func (g *guideCollector) keys(channelID string) []string {
@@ -866,8 +906,14 @@ func (g *guideCollector) programme(p xmltv.Programme) error {
 				if err := g.retainProgramme(); err != nil {
 					return err
 				}
+				if err := g.retainBytes(programmeBytes(p)); err != nil {
+					return err
+				}
 				g.before[p.Channel] = p
 			} else if !p.Start.Before(latest.Start) {
+				if err := g.replaceProgrammeBytes(latest, p); err != nil {
+					return err
+				}
 				g.before[p.Channel] = p
 			}
 		}
@@ -882,6 +928,9 @@ func (g *guideCollector) programme(p xmltv.Programme) error {
 		return nil
 	}
 	if err := g.retainProgramme(); err != nil {
+		return err
+	}
+	if err := g.retainBytes(programmeBytes(p)); err != nil {
 		return err
 	}
 	g.programmes[p.Channel] = append(g.programmes[p.Channel], p)

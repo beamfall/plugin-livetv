@@ -1084,3 +1084,118 @@ func TestEpisodeNumsNeverShowDatabaseIDs(t *testing.T) {
 		}
 	}
 }
+
+func TestScheduleRequiresHTTPSForAdvertisedGuideHints(t *testing.T) {
+	const (
+		httpHint  = "http://guide.example.test/insecure.xml"
+		httpsHint = "https://guide.example.test/secure.xml"
+	)
+	playlist := "#EXTM3U url-tvg=\"" + httpHint + ",https://user:pass@guide.example.test/u.xml," + httpsHint + "\"\n" +
+		"#EXTINF:-1 tvg-id=\"news.example\",News\nhttps://stream.example.test/news\n"
+	f := &fakeFetcher{docs: map[string][]byte{
+		testPlaylistURL: []byte(playlist),
+		httpHint:        fixture(t, "guide.xml"),
+		httpsHint:       fixture(t, "guide.xml"),
+	}}
+	p := newTestProvider(t, Config{PlaylistURL: testPlaylistURL}, f)
+	got, err := p.Schedule(context.Background(), testWindow)
+	if err != nil || len(got) == 0 {
+		t.Fatalf("Schedule() = %d slots, %v; want slots from HTTPS hint", len(got), err)
+	}
+	guide := f.calls[len(f.calls)-1]
+	if guide.url != httpsHint || guide.headers != nil {
+		t.Fatalf("guide fetch = %+v, want %s without headers", guide, httpsHint)
+	}
+
+	insecureOnly := "#EXTM3U url-tvg=\"" + httpHint + "\" x-tvg-url=\"ftp://guide.example.test/x.xml\"\n" +
+		"#EXTINF:-1 tvg-id=\"news.example\",News\nhttps://stream.example.test/news\n"
+	f2 := &fakeFetcher{docs: map[string][]byte{
+		testPlaylistURL: []byte(insecureOnly),
+		httpHint:        fixture(t, "guide.xml"),
+	}}
+	p2 := newTestProvider(t, Config{PlaylistURL: testPlaylistURL}, f2)
+	got2, err := p2.Schedule(context.Background(), testWindow)
+	if err != nil || got2 != nil {
+		t.Fatalf("insecure-only hint Schedule() = %v, %v; want nil, nil", got2, err)
+	}
+	if len(f2.calls) != 1 {
+		t.Fatalf("insecure-only hint made %d fetches, want only playlist fetch", len(f2.calls))
+	}
+}
+
+func TestScheduleBoundsRetainedGuideBytes(t *testing.T) {
+	if MaxGuideDecodedBytes != 256<<20 {
+		t.Fatalf("MaxGuideDecodedBytes = %d, want 256 MiB", MaxGuideDecodedBytes)
+	}
+
+	old := retainedGuideBytesLimit
+	t.Cleanup(func() { retainedGuideBytesLimit = old })
+
+	// Channel ID alone exceeds budget inside markRelevant.
+	retainedGuideBytesLimit = 4
+	collector := newGuideCollector(context.Background(), &lineup{byGuideID: map[string][]string{"long-channel-id": {"s1"}}}, testWindow)
+	if err := collector.markRelevant("long-channel-id"); !errors.Is(err, errGuideResourceLimit) {
+		t.Fatalf("markRelevant over byte budget = %v, want errGuideResourceLimit", err)
+	}
+
+	// Programme fields count against retainedGuideBytesLimit.
+	sample := xmltv.Programme{
+		Channel:     "ch",
+		Start:       testWindow.From,
+		Stop:        testWindow.To,
+		Title:       "title",
+		SubTitle:    "sub",
+		Desc:        "desc",
+		Icon:        "icon",
+		Date:        "2026",
+		Categories:  []string{"News"},
+		Ratings:     []xmltv.Rating{{System: "TV", Value: "PG"}},
+		EpisodeNums: []xmltv.EpisodeNum{{System: "xmltv_ns", Value: "0.1."}},
+	}
+	wantBytes := len("ch") + len("title") + len("sub") + len("desc") + len("icon") + len("2026") +
+		len("News") + len("TV") + len("PG") + len("xmltv_ns") + len("0.1.")
+	if got := programmeBytes(sample); got != wantBytes {
+		t.Fatalf("programmeBytes = %d, want %d", got, wantBytes)
+	}
+
+	// In-window programme exceeding budget returns errGuideResourceLimit.
+	retainedGuideBytesLimit = int64(len("ch") + wantBytes - 1)
+	collector = newGuideCollector(context.Background(), &lineup{byGuideID: map[string][]string{"ch": {"s1"}}}, testWindow)
+	if err := collector.programme(sample); !errors.Is(err, errGuideResourceLimit) {
+		t.Fatalf("in-window programme over byte budget = %v, want errGuideResourceLimit", err)
+	}
+
+	// New predecessor exceeding budget returns errGuideResourceLimit.
+	predSmall := xmltv.Programme{Channel: "ch", Start: testWindow.From.Add(-2 * time.Hour), Title: "a"}
+	predLarge := xmltv.Programme{Channel: "ch", Start: testWindow.From.Add(-time.Hour), Title: "abcdefghij"}
+	retainedGuideBytesLimit = int64(len("ch") + programmeBytes(predSmall) - 1)
+	collector = newGuideCollector(context.Background(), &lineup{byGuideID: map[string][]string{"ch": {"s1"}}}, testWindow)
+	if err := collector.programme(predSmall); !errors.Is(err, errGuideResourceLimit) {
+		t.Fatalf("new predecessor over byte budget = %v, want errGuideResourceLimit", err)
+	}
+
+	// Replacing a predecessor with a larger one exceeding budget fails cleanly.
+	retainedGuideBytesLimit = int64(len("ch") + programmeBytes(predSmall) + 2)
+	collector = newGuideCollector(context.Background(), &lineup{byGuideID: map[string][]string{"ch": {"s1"}}}, testWindow)
+	if err := collector.programme(predSmall); err != nil {
+		t.Fatalf("initial predecessor failed: %v", err)
+	}
+	if err := collector.programme(predLarge); !errors.Is(err, errGuideResourceLimit) {
+		t.Fatalf("predecessor replacement over byte budget = %v, want errGuideResourceLimit", err)
+	}
+
+	// Replacing a predecessor with a smaller one releases bytes.
+	predStart := xmltv.Programme{Channel: "ch", Start: testWindow.From.Add(-2 * time.Hour), Title: "longtitle"}
+	predTiny := xmltv.Programme{Channel: "ch", Start: testWindow.From.Add(-time.Hour), Title: "x"}
+	retainedGuideBytesLimit = int64(len("ch") + programmeBytes(predStart))
+	collector = newGuideCollector(context.Background(), &lineup{byGuideID: map[string][]string{"ch": {"s1"}}}, testWindow)
+	if err := collector.programme(predStart); err != nil {
+		t.Fatalf("initial large predecessor failed: %v", err)
+	}
+	if err := collector.programme(predTiny); err != nil {
+		t.Fatalf("smaller predecessor replacement failed: %v", err)
+	}
+	if want := int64(len("ch") + programmeBytes(predTiny)); collector.retainedBytes != want {
+		t.Fatalf("retainedBytes after shrink = %d, want %d", collector.retainedBytes, want)
+	}
+}
